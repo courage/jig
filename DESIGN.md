@@ -43,7 +43,7 @@ never mounted into a VM and cannot be read or modified by sandboxed agents.
       artifacts/         # output artifacts produced by agents
       workspaces/        # jj workspaces, created dynamically per agent
         <workspace-name>/
-      ephemeral/         # scratch space, cleared on deactivate
+      ephemeral/         # scratch space, cleared on shelve
   .cache/
     repos/               # shared bare clone cache (by URL hash)
 ```
@@ -61,7 +61,7 @@ It contains only files the agents need to access.
 [bench]
 name = "my-feature"
 description = "fix auth token refresh bug in session middleware"
-state = "active"           # "active" | "inactive" | "archived"
+state = "active"           # "active" | "shelved"
 created = "2026-05-16T..."
 vm = "vm-1"                # present only when a VM is attached
 
@@ -78,8 +78,7 @@ writable = false
 
 All fields are required except `vm` (present only when attached) and
 `description` (optional but recommended). `description` is a short one-line
-human-readable summary of the bench's purpose, used by `bench list` and
-`bench search`. `source` may be either a local absolute path or a URL. When a
+human-readable summary of the bench's purpose, used by `bench list`. `source` may be either a local absolute path or a URL. When a
 URL is provided, the tool clones the repo on bench creation and
 caches the bare clone under `<bench-root>/.cache/repos/` keyed by a hash of
 the URL for reuse across benches. The `vm` field is managed by `bench attach`
@@ -93,29 +92,24 @@ stored alongside it as `prompt-followup-<n>.md`.
 
 ## Bench lifecycle
 
-A bench is always in exactly one of three states:
+A bench is always in exactly one of two states:
 
-| State    | What is preserved                                        | What is deleted        |
-|----------|----------------------------------------------------------|------------------------|
-| active   | repos, workspaces, artifacts, ephemeral, meta, prompt  | nothing                |
-| inactive | repos, workspaces, artifacts, meta, prompt              | ephemeral/             |
-| archived | repos, workspaces, meta, prompt                         | ephemeral/, artifacts/ |
+| State    | What is preserved                                        | What is deleted |
+|----------|----------------------------------------------------------|-----------------|
+| active   | repos, workspaces, artifacts, ephemeral, meta, prompt  | nothing         |
+| shelved  | repos, workspaces, artifacts, meta, prompt              | ephemeral/      |
 
 Transitions are manual only, via CLI commands:
 
 ```
-active  --[bench deactivate]--> inactive
-inactive --[bench archive]----> archived
-inactive --[bench activate]---> active
-archived --[bench activate]---> active
+active  --[bench shelve]---> shelved
+shelved --[bench attach]---> active  (implicit activation)
 ```
 
-There is no direct `active -> archived` transition; deactivate first.
-
-A VM may only be attached to an **active** bench. Attaching a VM to an
-inactive or archived bench implicitly activates it first. Deactivating or
-archiving a bench that has a VM attached is an error -- detach the VM first.
-Destroying a bench with a VM attached is also an error -- detach first.
+A VM may only be attached to an **active** bench. Attaching a VM to a
+shelved bench implicitly activates it first. Shelving a bench that has a VM
+attached is an error -- detach the VM first. Destroying a bench with a VM
+attached is also an error -- detach first.
 
 ## VM attachment
 
@@ -200,7 +194,7 @@ for.
 | `/bench/repos/readonly/`   | Reference repos (read-only by convention)   |
 | `/bench/artifacts/`         | Output artifacts the agent produces         |
 | `/bench/workspaces/`        | jj workspaces (one per agent per repo)      |
-| `/bench/ephemeral/`         | Scratch space, cleared on deactivate        |
+| `/bench/ephemeral/`         | Scratch space, cleared on shelve            |
 
 These paths are stable across all benches. An agent does not need to know
 which bench it is in or which VM it is running on.
@@ -278,7 +272,7 @@ bench attach <bench-name> <vm-name>
 ```
 
 Steps:
-1. Validate: the bench exists. If not active, activate it.
+1. Validate: the bench exists. If shelved, activate it.
 2. Validate: the VM is not currently attached to a bench. If it is, error
    with a message naming the current bench. (The user must explicitly detach
    first -- no implicit detach, to prevent accidentally killing work.)
@@ -317,39 +311,29 @@ reports the attachment as stale.
 
 ### Host-side inspection
 
-```
-bench diff <bench-name> [--repo <repo-name>] [--workspace <workspace-name>]
-```
-
-Shows diffs from workspaces in the bench. Without flags, shows a summary of
-all workspaces with changes. With `--repo` or `--workspace`, shows detailed
-diffs.
-
-This invokes `jj` against the backing repo on the host filesystem. Any
-jj-compatible diff tool can be used (e.g., `jj diff --tool difftastic`,
-`jj diff --tool meld`).
-
-### Host-side log
-
-```
-bench log <bench-name> [--repo <repo-name>]
-```
-
-Shows the jj revision history, including all workspaces. Equivalent to running
-`jj log` against the backing repo.
+`bench status` prints the path to each writable repo in the bench. The user
+runs `jj diff`, `jj log`, or any other jj command directly against those
+paths on the host filesystem. Any jj-compatible diff tool can be used (e.g.,
+`jj diff --tool difftastic`, `jj diff --tool meld`). No wrapper commands are
+needed — the repos are ordinary directories accessible from the host at all
+times.
 
 ### Merging changes back to source
 
 ```
 bench merge <bench-name> --repo <repo-name> --workspace <workspace-name> \
-  [--strategy rebase|squash|merge] [--branch <target-branch>]
+  [--branch <target-branch>]
 ```
 
 This exports changes from a bench workspace back to the source repository on
 the host. It is the single mechanism for getting agent work out of a bench and
 into the upstream repo. The command operates entirely on the host.
 
-Defaults: `--strategy rebase`, `--branch main`.
+Merge always rebases: the workspace's revisions are rebased onto the tip of
+`<target-branch>` (default: `main`) in the source repo. The result is left as
+a ref for user inspection — the target branch is **not** auto-advanced and the
+workspace is **not** auto-deleted. This gives the user a chance to review the
+rebased result before advancing the branch themselves.
 
 **Design principle**: the source relationship lives only in bench metadata
 (`meta/<bench-name>.toml`), never in the bench copy's git config. The merge
@@ -363,15 +347,9 @@ Steps:
 3. In the source repo, add the bench copy as a temporary git remote (e.g.,
    `bench-merge-tmp` pointing at `<bench-root>/data/<bench-name>/repos/writable/<repo-name>/`).
 4. Fetch the workspace's revisions from the bench copy into the source repo.
-5. Apply the requested strategy:
-   - **rebase** (default): rebase the fetched revisions onto the tip of
-     `<target-branch>` in the source repo, then advance the branch bookmark.
-   - **squash**: squash all fetched revisions into a single revision, rebase
-     onto `<target-branch>`, advance the branch bookmark.
-   - **merge**: create a merge revision combining `<target-branch>` and the
-     workspace head, advance the branch bookmark.
+5. Rebase the fetched revisions onto the tip of `<target-branch>`.
 6. Remove the temporary remote from the source repo.
-7. In the bench copy, delete the workspace (`jj workspace forget`).
+7. Print the resulting ref so the user can inspect before advancing the branch.
 
 If step 5 fails (e.g., conflicts during rebase), the command aborts, removes
 the temporary remote, and reports the conflict. The bench workspace is not
@@ -405,22 +383,15 @@ ordinary directories on the host filesystem), and the bench tool provides
 commands that summarize this state across many benches.
 
 ```
-bench list [--state <state>] [--verbose]
+bench list [<filter>] [--state <state>] [--verbose]
 ```
 
 Shows all benches with their state, attached VM (if any), and description.
-With `--verbose`, includes per-repo summaries: number of workspaces, number
-of revisions beyond the initial state, and number of changed files. This is
-the primary way to scan across many benches and identify which ones have
-meaningful progress.
-
-```
-bench search <query>
-```
-
-Substring search across bench names and descriptions. Searches only the
-`meta/` directory, so it is fast regardless of how many benches exist or how
-large their data directories are.
+An optional positional `<filter>` argument does substring matching across
+bench names and descriptions. With `--verbose`, includes per-repo summaries:
+number of workspaces, number of revisions beyond the initial state, and number
+of changed files. This is the primary way to scan across many benches and
+identify which ones have meaningful progress.
 
 ```
 bench status <bench-name>
@@ -429,8 +400,9 @@ bench status <bench-name>
 Shows detailed status for a single bench:
 - Lifecycle state
 - Attached VM (if any)
-- For each writable repo: list of workspaces, revision count beyond initial
-  state, changed files with summary stats (insertions/deletions)
+- Paths to each writable repo on the host (so the user can run `jj` directly)
+- For each writable repo: list of workspaces with changes, revision count
+  beyond initial state, changed files with summary stats (insertions/deletions)
 - Disk usage (repos, artifacts, ephemeral)
 
 All progress information is derived from running `jj log` and `jj diff`
@@ -442,19 +414,13 @@ required — progress is observable as long as the agent commits to the jj repo.
 | Command                  | Description                                      |
 |--------------------------|--------------------------------------------------|
 | `bench create <name>`   | Create a new bench                               |
-| `bench list`            | List all benches                                 |
-| `bench search <query>`  | Search benches by name or description             |
-| `bench status <name>`   | Show detailed bench status                       |
-| `bench attach <b> <vm>` | Attach a VM to a bench                           |
-| `bench detach <b>`      | Detach VM from a bench                           |
-| `bench activate <name>` | Transition to active state                       |
-| `bench deactivate <n>`  | Transition to inactive state (clears ephemeral)  |
-| `bench archive <name>`  | Transition to archived state (clears artifacts)  |
-| `bench diff <name>`     | Show diffs from bench workspaces                 |
-| `bench log <name>`      | Show jj revision history                         |
-| `bench merge <name>`    | Export workspace changes to source repo           |
 | `bench destroy <name>`  | Permanently delete a bench and all its data       |
-| `bench gc`              | Prune unreferenced repo cache entries             |
+| `bench list [<filter>]` | List benches (optional substring filter)          |
+| `bench status <name>`   | Show detailed bench status and repo paths         |
+| `bench attach <b> <vm>` | Attach a VM to a bench (activates if shelved)     |
+| `bench detach <b>`      | Detach VM from a bench                           |
+| `bench shelve <name>`   | Shelve a bench (clears ephemeral/)                |
+| `bench merge <name>`    | Rebase workspace changes into source repo         |
 
 ## Implementation notes
 
@@ -476,9 +442,10 @@ required — progress is observable as long as the agent commits to the jj repo.
   state transitions and VM attachment.
 - **Repo cache**: Bare git clones cached at `<bench-root>/.cache/repos/`,
   keyed by a hash of the source URL. Cache entries are shared across benches
-  and not automatically deleted. `bench gc` prunes cache entries that are not
-  referenced by any existing bench.
+  and not automatically deleted. To reclaim space, the user can manually
+  remove entries from `.cache/repos/` — these are bare clones and will be
+  re-fetched on next use.
 - **Disk management**: There are no size limits or quotas. `bench status`
-  reports per-bench disk usage. `bench gc` cleans unreferenced cache entries.
-  Archived benches persist until explicitly destroyed with `bench destroy`.
-  The user is responsible for deciding when to destroy old benches.
+  reports per-bench disk usage. Shelved benches persist until explicitly
+  destroyed with `bench destroy`. The user is responsible for deciding when
+  to destroy old benches.
