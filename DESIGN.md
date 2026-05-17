@@ -20,9 +20,33 @@ configuration, and output artifacts. A **microVM** is ephemeral compute that
 can be attached to a bench on demand via virtiofs. When the VM detaches, the
 bench retains all state on disk.
 
+## Configuration
+
+The bench tool reads configuration from `~/.config/bench/config.toml` (or
+`$XDG_CONFIG_HOME/bench/config.toml` if set). Command-line flags override
+config file values. Environment variables override the config file but are
+overridden by flags.
+
+```toml
+# ~/.config/bench/config.toml
+root = "~/benches"                           # bench root directory
+mount_dir = "/var/lib/bench-mounts"          # symlink directory for VM mounts
+```
+
+| Setting     | Flag           | Env var           | Default                    |
+|-------------|----------------|-------------------|----------------------------|
+| `root`      | `--root`       | `BENCH_ROOT`      | `~/benches`                |
+| `mount_dir` | `--mount-dir`  | `BENCH_MOUNT_DIR` | `/var/lib/bench-mounts`    |
+
+Resolution order (highest priority first): flag > env var > config file >
+default.
+
+The config file is optional. If absent, defaults are used. The tool never
+writes to the config file.
+
 ## Directory layout
 
-All benches live under a configurable root directory (default: `~/benches`).
+All benches live under the configured root directory (default: `~/benches`).
 The root may be on a dedicated btrfs volume to enable reflink copies.
 
 The layout separates host-only metadata from VM-visible data. Metadata is
@@ -209,9 +233,15 @@ the bench restores it. Agents should treat it as read-only.
 ### Agent responsibilities
 
 - **Read the prompt** at `/bench/prompt.md` to discover its task.
-- **Create its own jj workspace** using `jj workspace add` under
+- **Discover repos** by listing `/bench/repos/writable/` (repos to modify)
+  and `/bench/repos/readonly/` (reference material). The prompt should
+  indicate which repos are relevant to the task, but the directory listing
+  is the definitive source.
+- **Create its own jj workspace** for each writable repo it intends to
+  modify, using `jj workspace add` under
   `/bench/workspaces/<workspace-name>/`. Workspace naming convention:
-  `<repo-name>-<agent-id>`.
+  `<repo-name>-<agent-id>`. An agent working across multiple repos creates
+  one workspace per repo.
 - **Commit work to the jj repo.** Progress is only visible to the host if
   it is committed. The host measures progress by inspecting jj revisions;
   uncommitted working-copy changes are not observable from outside the VM.
@@ -226,6 +256,14 @@ the bench restores it. Agents should treat it as read-only.
 - No other agent is or isn't running concurrently (the workspace provides
   isolation regardless).
 
+### Out of scope
+
+The bench tool does not track whether an agent is running, finished, or
+failed. It has no concept of task completion. Detecting agent status,
+signaling completion, and orchestrating retries are the responsibility of a
+higher-level orchestration layer (outside the scope of this spec). The bench
+tool measures *progress* (via jj revision history) but not *outcome*.
+
 ## Creating a bench
 
 ```
@@ -236,12 +274,23 @@ bench create <name> \
   --prompt prompt.md
 ```
 
-The `--repo` flag syntax is `<source>:<mode>` where mode is `rw` or `ro`. The
-repo name is derived from the last path component (stripping any `.git`
-suffix): `/home/mike/repos/my-project` becomes `my-project`,
+The `--repo` flag syntax is `<source>:<mode>` where mode is `rw` or `ro`,
+with an optional third field for an explicit name: `<source>:<mode>:<name>`.
+
+**Parsing rules**: The flag value is split from the **right** on `:`. The
+rightmost segment is checked first — if it is `rw` or `ro`, the value is
+parsed as `<source>:<mode>`. If it is not a known mode, the two rightmost
+segments are checked as `<mode>:<name>`. This means colons in the source
+(URLs, Windows paths) are unambiguous: the scheme colon in
+`https://github.com/...` is never the mode delimiter because `//github.com/...`
+is not a valid mode. If parsing fails (e.g., no valid mode found), the command
+errors with the expected syntax.
+
+The repo name is derived from the last path component of the source (stripping
+any `.git` suffix): `/home/mike/repos/my-project` becomes `my-project`,
 `https://github.com/org/docs.git` becomes `docs`. If two repos would produce
-the same name, creation fails with an error. To disambiguate, use the extended
-syntax `--repo <source>:<mode>:<name>` to provide an explicit name.
+the same name, creation fails with an error listing the collision and
+suggesting the `<source>:<mode>:<name>` syntax to disambiguate.
 
 Steps performed by `bench create`:
 1. Create the data directory tree at `<bench-root>/data/<name>/`.
@@ -296,6 +345,28 @@ original.
 If `<new-name>` already exists, the command fails with an error. Forking is
 atomic: if the copy fails partway through, the partially-created data directory
 and metadata file are cleaned up.
+
+## Destroying a bench
+
+```
+bench destroy <bench-name> [--force]
+```
+
+Permanently deletes a bench's data directory and metadata file. This is
+irreversible.
+
+Steps:
+1. Validate: no VM is attached to this bench (check symlinks). If one is,
+   error — detach first.
+2. Check for unmerged workspaces (workspaces containing revisions that have
+   not been merged back to their source repos). If any exist, print a warning
+   listing them and abort unless `--force` is provided.
+3. Delete `<bench-root>/data/<bench-name>/`.
+4. Delete `<bench-root>/meta/<bench-name>.toml`.
+
+With `--force`, step 2 warnings are printed but do not prevent deletion.
+Without `--force`, the user must explicitly acknowledge data loss when
+unmerged work exists.
 
 ## Attaching a VM
 
@@ -364,7 +435,7 @@ times.
 
 ```
 bench merge <bench-name> [--repo <repo-name>] [--workspace <workspace-name>] \
-  [--branch <target-branch>]
+  [--branch <target-branch>] [--dry-run]
 ```
 
 This exports changes from a bench workspace back to the source repository on
@@ -413,6 +484,12 @@ the temporary remote, and reports the conflict. The bench workspace is not
 deleted, allowing the user to resolve the issue (either manually in the source
 repo or by sending the agent back to fix conflicts).
 
+**Dry run**: With `--dry-run`, the command performs steps 1-4 (fetch into the
+source repo) and prints which revisions would be rebased onto which branch,
+without actually performing the rebase. The temporary remote is removed and
+no refs are modified. This lets the user preview the merge before committing
+to it.
+
 **Freshness**: The command operates on whatever state `<target-branch>` is in
 at the time of merge. If the source repo's main has advanced since the bench
 was created, the rebase will incorporate those changes. If the workspace
@@ -423,20 +500,27 @@ source repo.
 
 **Multi-repo benches**: Merges are per-repo. A bench with multiple writable
 repos is merged one repo at a time, each with its own `bench merge` invocation.
-There is no atomic cross-repo merge. The user controls ordering. `bench status`
-shows which workspaces remain unmerged, making partially-merged state visible.
-If repo B depends on repo A, merge A first.
+There is no atomic cross-repo merge — the bench tool does not attempt to
+coordinate changes across repositories. The user controls ordering and is
+responsible for ensuring consistency. `bench status` shows which workspaces
+remain unmerged, making partially-merged state visible. When repos have
+dependencies (e.g., a library consumed by an application), merge the library
+first, verify it works in the source repo, then merge the consumer.
 
 ### Syncing upstream changes
 
 ```
-bench sync <bench-name> --repo <repo-name> [--branch <branch>]
+bench sync <bench-name> [--repo <repo-name>] [--branch <branch>]
 ```
 
 This pulls recent changes from the source repo into the bench copy. It is the
 inverse of merge: where merge exports bench work to the source, sync imports
 source updates into the bench. This keeps a long-running bench fresh when
 upstream advances.
+
+`--repo` is optional when the bench has exactly one writable repo. When
+multiple writable repos exist, the flag is required and the command errors
+with a list of available repos if omitted.
 
 Steps:
 1. Read `meta/<bench-name>.toml` to find the source path for the specified
@@ -488,6 +572,12 @@ number of workspaces, number of revisions beyond the initial state, and number
 of changed files. This is the primary way to scan across many benches and
 identify which ones have meaningful progress.
 
+`--verbose` requires running `jj log` against each writable repo in each
+matching bench. These queries run in parallel to keep latency acceptable when
+many benches exist. Results are computed live (not cached), so `--verbose` is
+slower than a plain `bench list` and its cost scales with the number of
+matching benches.
+
 ```
 bench status <bench-name>
 ```
@@ -519,8 +609,18 @@ required — progress is observable as long as the agent commits to the jj repo.
 | `bench merge <name>`    | Rebase workspace changes into source repo         |
 | `bench sync <name>`     | Pull upstream changes into bench repo copy        |
 
+All commands that produce output support `--format json` for machine-readable
+output. This applies to `bench list`, `bench status`, `bench merge` (result
+ref), and `bench destroy` (warnings). The JSON schema mirrors the
+human-readable output fields. This enables scripting, monitoring dashboards,
+and composition with other tools from day one.
+
 ## Implementation notes
 
+- **Shell completions**: Generated via `clap_complete`. `bench completions
+  <shell>` outputs completion scripts for bash, zsh, and fish. Completions
+  cover subcommands, flags, and dynamic values (bench names, VM names, repo
+  names) by querying the meta directory and mount symlinks at completion time.
 - **Language**: Rust, using `clap` for CLI argument parsing.
 - **Filesystem**: Bench root may be on btrfs. Use `cp --reflink=auto` for
   repo copies to exploit copy-on-write where available.
@@ -547,6 +647,26 @@ required — progress is observable as long as the agent commits to the jj repo.
   and not automatically deleted. To reclaim space, the user can manually
   remove entries from `.cache/repos/` — these are bare clones and will be
   re-fetched on next use.
+- **Error messages**: Every error must answer three questions: what happened,
+  why, and what the user can do about it. Include the exact command to resolve
+  the problem when one exists. Examples:
+
+  ```
+  Error: VM vm-3 is already attached to bench "auth-fix".
+  To detach it first, run: bench detach auth-fix
+  To use a different VM: bench attach my-feature <other-vm>
+  ```
+
+  ```
+  Error: Multiple writable repos in bench "my-feature": api, frontend.
+  Specify which repo to merge: bench merge my-feature --repo api
+  ```
+
+  ```
+  Error: Repo name collision: both sources resolve to "utils".
+  Use explicit names: --repo <source>:rw:utils-a --repo <source>:ro:utils-b
+  ```
+
 - **Disk management**: There are no size limits or quotas. `bench status`
   reports per-bench disk usage. Shelved benches persist until explicitly
   destroyed with `bench destroy`. The user is responsible for deciding when
