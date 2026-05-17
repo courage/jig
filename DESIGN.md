@@ -265,6 +265,37 @@ deleted and the error is reported. The repo cache is not affected by rollback
 (it is shared infrastructure, not part of the bench). The user retries with
 the same command; cached repos make subsequent attempts fast.
 
+## Forking a bench
+
+```
+bench fork <existing-name> <new-name> [--description "..."]
+```
+
+Creates an independent copy of an existing bench. This is useful for trying
+multiple approaches from the same starting point without re-running expensive
+setup or losing agent progress.
+
+Steps:
+1. Validate: `<existing-name>` exists.
+2. Create `data/<new-name>/` as a reflink copy of `data/<existing-name>/`
+   (`cp --reflink=auto -a`). This is near-instant on btrfs and preserves all
+   repo state, workspaces, artifacts, and prompts.
+3. Copy `meta/<existing-name>.toml` to `meta/<new-name>.toml`. Update the
+   `name` field to `<new-name>`, set `description` if `--description` was
+   provided (otherwise inherit from source), set `state = "active"`, and
+   remove the `vm` field (forks start with no VM attached).
+4. Source repo references in metadata are preserved — the fork tracks the same
+   upstream repos as the original.
+
+Forking is a host-side filesystem operation on the data directory. It is safe
+regardless of whether the source bench has a VM attached — the VM's virtiofs
+share is unaffected because the fork creates a new directory, not modifying the
+original.
+
+If `<new-name>` already exists, the command fails with an error. Forking is
+atomic: if the copy fails partway through, the partially-created data directory
+and metadata file are cleaned up.
+
 ## Attaching a VM
 
 ```
@@ -360,14 +391,50 @@ repo or by sending the agent back to fix conflicts).
 at the time of merge. If the source repo's main has advanced since the bench
 was created, the rebase will incorporate those changes. If the workspace
 changes conflict with newer upstream work, the rebase fails and the user must
-resolve this — either by updating the bench copy and having the agent rebase,
-or by resolving manually in the source repo.
+resolve this — either by running `bench sync` to pull upstream changes into
+the bench copy and having the agent rebase, or by resolving manually in the
+source repo.
 
 **Multi-repo benches**: Merges are per-repo. A bench with multiple writable
 repos is merged one repo at a time, each with its own `bench merge` invocation.
 There is no atomic cross-repo merge. The user controls ordering. `bench status`
 shows which workspaces remain unmerged, making partially-merged state visible.
 If repo B depends on repo A, merge A first.
+
+### Syncing upstream changes
+
+```
+bench sync <bench-name> --repo <repo-name> [--branch <branch>]
+```
+
+This pulls recent changes from the source repo into the bench copy. It is the
+inverse of merge: where merge exports bench work to the source, sync imports
+source updates into the bench. This keeps a long-running bench fresh when
+upstream advances.
+
+Steps:
+1. Read `meta/<bench-name>.toml` to find the source path for the specified
+   repo.
+2. Validate: the source repo exists at that path. The repo must be writable
+   in the bench (syncing a read-only repo is an error — recreate the bench
+   instead).
+3. In the bench copy, add the source repo as a temporary git remote (e.g.,
+   `bench-sync-tmp` pointing at the source path).
+4. Fetch from the source repo into the bench copy.
+5. Update the tracked branch bookmark in the bench copy to match the source's
+   `<branch>` (default: `main`).
+6. Remove the temporary remote from the bench copy.
+
+Sync does **not** auto-rebase agent workspaces. It only makes upstream commits
+available in the bench copy's revision history. The agent (or user) can then
+rebase workspace revisions onto the updated branch at their discretion.
+
+Safe to run while a VM is attached: the operation adds commits to the bench
+copy's backing repo. The agent sees the new commits on its next jj operation
+(e.g., `jj log`, `jj rebase`). No VM restart is needed.
+
+Like merge, sync is per-repo. A bench with multiple writable repos is synced
+one repo at a time.
 
 ### Interactive review inside the VM
 
@@ -414,6 +481,7 @@ required — progress is observable as long as the agent commits to the jj repo.
 | Command                  | Description                                      |
 |--------------------------|--------------------------------------------------|
 | `bench create <name>`   | Create a new bench                               |
+| `bench fork <name> <new>` | Duplicate a bench (reflink copy)               |
 | `bench destroy <name>`  | Permanently delete a bench and all its data       |
 | `bench list [<filter>]` | List benches (optional substring filter)          |
 | `bench status <name>`   | Show detailed bench status and repo paths         |
@@ -421,6 +489,7 @@ required — progress is observable as long as the agent commits to the jj repo.
 | `bench detach <b>`      | Detach VM from a bench                           |
 | `bench shelve <name>`   | Shelve a bench (clears ephemeral/)                |
 | `bench merge <name>`    | Rebase workspace changes into source repo         |
+| `bench sync <name>`     | Pull upstream changes into bench repo copy        |
 
 ## Implementation notes
 
