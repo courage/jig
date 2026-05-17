@@ -63,7 +63,6 @@ name = "my-feature"
 description = "fix auth token refresh bug in session middleware"
 state = "active"           # "active" | "shelved"
 created = "2026-05-16T..."
-vm = "vm-1"                # present only when a VM is attached
 
 [[repos]]
 name = "my-project"
@@ -76,13 +75,16 @@ source = "https://github.com/org/docs.git"
 writable = false
 ```
 
-All fields are required except `vm` (present only when attached) and
-`description` (optional but recommended). `description` is a short one-line
-human-readable summary of the bench's purpose, used by `bench list`. `source` may be either a local absolute path or a URL. When a
-URL is provided, the tool clones the repo on bench creation and
-caches the bare clone under `<bench-root>/.cache/repos/` keyed by a hash of
-the URL for reuse across benches. The `vm` field is managed by `bench attach`
-/ `bench detach` and must not be edited manually.
+All fields are required except `description` (optional but recommended).
+`description` is a short one-line human-readable summary of the bench's
+purpose, used by `bench list`. `source` may be either a local absolute path
+or a URL. When a URL is provided, the tool clones the repo on bench creation
+and caches the bare clone under `<bench-root>/.cache/repos/` keyed by a hash
+of the URL for reuse across benches.
+
+VM attachment is **not** recorded in metadata. The symlinks at
+`/var/lib/bench-mounts/` are the single source of truth for which VM is
+attached to which bench. See "VM attachment" below.
 
 ### prompt.md
 
@@ -107,9 +109,9 @@ shelved --[bench attach]---> active  (implicit activation)
 ```
 
 A VM may only be attached to an **active** bench. Attaching a VM to a
-shelved bench implicitly activates it first. Shelving a bench that has a VM
-attached is an error -- detach the VM first. Destroying a bench with a VM
-attached is also an error -- detach first.
+shelved bench implicitly activates it first. Shelving or destroying a bench
+that has a VM attached is an error -- detach the VM first. (Attachment is
+determined by checking symlinks, not metadata.)
 
 ## VM attachment
 
@@ -282,8 +284,7 @@ Steps:
    repo state, workspaces, artifacts, and prompts.
 3. Copy `meta/<existing-name>.toml` to `meta/<new-name>.toml`. Update the
    `name` field to `<new-name>`, set `description` if `--description` was
-   provided (otherwise inherit from source), set `state = "active"`, and
-   remove the `vm` field (forks start with no VM attached).
+   provided (otherwise inherit from source), and set `state = "active"`.
 4. Source repo references in metadata are preserved — the fork tracks the same
    upstream repos as the original.
 
@@ -303,40 +304,50 @@ bench attach <bench-name> <vm-name>
 ```
 
 Steps:
-1. Validate: the bench exists. If shelved, activate it.
-2. Validate: the VM is not currently attached to a bench. If it is, error
-   with a message naming the current bench. (The user must explicitly detach
-   first -- no implicit detach, to prevent accidentally killing work.)
-3. Validate: the bench does not already have a VM attached. If it does, error.
-4. Stop the VM's systemd unit (`microvm@<vm-name>.service`).
-5. Update the symlink at `/var/lib/bench-mounts/<vm-name>` to point to
-   `<bench-root>/data/<bench-name>/`.
-6. Start the VM's systemd unit. virtiofsd resolves the symlink and serves
+1. Acquire the global attach/detach lock (see "Concurrency" below).
+2. Validate: the bench exists. If shelved, activate it.
+3. Validate: the VM is not currently attached to a bench (check whether a
+   symlink exists at `/var/lib/bench-mounts/<vm-name>` and points to a valid
+   bench data directory). If it is attached, error with a message naming the
+   current bench.
+4. Validate: no other VM is already attached to this bench (scan all symlinks
+   in `/var/lib/bench-mounts/` to check none point at this bench's data
+   directory). If one is, error.
+5. Stop the VM's systemd unit (`microvm@<vm-name>.service`).
+6. Create the symlink at `/var/lib/bench-mounts/<vm-name>` pointing to
+   `<bench-root>/data/<bench-name>/`. Use atomic symlink replacement
+   (`symlink()` to a temp path + `rename()` over the target) to avoid a
+   window where the path is absent.
+7. Start the VM's systemd unit. virtiofsd resolves the symlink and serves
    the bench's data directory. The guest auto-mounts it at `/bench` on boot.
-7. Record the attachment in `meta/<bench-name>.toml` (set `vm = "<vm-name>"`).
+8. Release the lock.
 
-If step 6 fails (VM fails to start), the symlink is left in place but the
-metadata is not updated. The bench remains active with no VM attached.
+If step 7 fails (VM fails to start), the symlink is removed and the error is
+reported. The bench remains active with no VM attached.
 
 ```
 bench detach <bench-name>
 ```
 
 Steps:
-1. Read `meta/<bench-name>.toml` to find the attached VM name. If no VM is
-   attached, error.
-2. Stop the VM's systemd unit (`microvm@<vm-name>.service`).
-3. Remove the symlink at `/var/lib/bench-mounts/<vm-name>`.
-4. Remove `vm` from `meta/<bench-name>.toml`.
-5. Bench remains in its current lifecycle state.
+1. Acquire the global attach/detach lock.
+2. Find the VM attached to this bench by scanning symlinks in
+   `/var/lib/bench-mounts/` for one that points at this bench's data
+   directory. If none found, error.
+3. Stop the VM's systemd unit (`microvm@<vm-name>.service`).
+4. Remove the symlink at `/var/lib/bench-mounts/<vm-name>`.
+5. Release the lock. Bench remains in its current lifecycle state.
+
+`bench detach` also accepts `--vm <vm-name>` to detach by VM name instead of
+bench name. This is useful when the user's intent is "free up this VM" rather
+than "disconnect this bench."
 
 ### Stale attachments
 
-If a VM crashes or is stopped externally, the metadata and symlink become
-stale. `bench detach` handles this gracefully: it removes the symlink and
-clears the metadata regardless of whether the VM is actually running. A
-`bench status` command that finds a `vm` field but no running systemd unit
-reports the attachment as stale.
+If a VM crashes or is stopped externally, the symlink remains but the VM is
+not running. `bench detach` handles this gracefully: it removes the symlink
+regardless of whether the VM is actually running. `bench status` detects
+staleness by checking whether the symlinked VM's systemd unit is active.
 
 ## Reviewing and merging code
 
@@ -352,13 +363,19 @@ times.
 ### Merging changes back to source
 
 ```
-bench merge <bench-name> --repo <repo-name> --workspace <workspace-name> \
+bench merge <bench-name> [--repo <repo-name>] [--workspace <workspace-name>] \
   [--branch <target-branch>]
 ```
 
 This exports changes from a bench workspace back to the source repository on
 the host. It is the single mechanism for getting agent work out of a bench and
 into the upstream repo. The command operates entirely on the host.
+
+`--repo` and `--workspace` are optional when unambiguous. If the bench has
+exactly one writable repo, it is used automatically. If that repo has exactly
+one workspace, it is used automatically. When multiple repos or workspaces
+exist, the flags are required and the command errors with a list of available
+options if they are omitted.
 
 Merge always rebases: the workspace's revisions are rebased onto the tip of
 `<target-branch>` (default: `main`) in the source repo. The result is left as
@@ -371,12 +388,21 @@ rebased result before advancing the branch themselves.
 command reads the source path from metadata and operates on the source repo
 directly, leaving the bench copy unmodified.
 
+**Visibility requirement**: The merge operates at the git level (temporary
+remote, fetch, rebase). In a colocated jj repo, jj automatically exports
+revisions to git on every operation, so agent work is normally visible to git
+without extra steps. However, only commits that are reflected in git refs are
+fetchable. If an agent has uncommitted working-copy changes or jj revisions
+that have not been exported to git (e.g., due to a non-colocated configuration),
+those changes will not be included in the merge.
+
 Steps:
 1. Read `meta/<bench-name>.toml` to find the source path for the specified
    repo.
 2. Validate: the source repo exists at that path.
-3. In the source repo, add the bench copy as a temporary git remote (e.g.,
-   `bench-merge-tmp` pointing at `<bench-root>/data/<bench-name>/repos/writable/<repo-name>/`).
+3. In the source repo, add the bench copy as a temporary git remote with a
+   unique name (e.g., `bench-merge-<bench-name>-<pid>`, pointing at
+   `<bench-root>/data/<bench-name>/repos/writable/<repo-name>/`).
 4. Fetch the workspace's revisions from the bench copy into the source repo.
 5. Rebase the fetched revisions onto the tip of `<target-branch>`.
 6. Remove the temporary remote from the source repo.
@@ -418,8 +444,8 @@ Steps:
 2. Validate: the source repo exists at that path. The repo must be writable
    in the bench (syncing a read-only repo is an error — recreate the bench
    instead).
-3. In the bench copy, add the source repo as a temporary git remote (e.g.,
-   `bench-sync-tmp` pointing at the source path).
+3. In the bench copy, add the source repo as a temporary git remote with a
+   unique name (e.g., `bench-sync-<pid>`, pointing at the source path).
 4. Fetch from the source repo into the bench copy.
 5. Update the tracked branch bookmark in the bench copy to match the source's
    `<branch>` (default: `main`).
@@ -454,6 +480,8 @@ bench list [<filter>] [--state <state>] [--verbose]
 ```
 
 Shows all benches with their state, attached VM (if any), and description.
+VM attachment is determined by scanning symlinks in `/var/lib/bench-mounts/`
+and matching targets to bench data directories.
 An optional positional `<filter>` argument does substring matching across
 bench names and descriptions. With `--verbose`, includes per-repo summaries:
 number of workspaces, number of revisions beyond the initial state, and number
@@ -506,9 +534,14 @@ required — progress is observable as long as the agent commits to the jj repo.
   (`/var/lib/bench-mounts/<vm-name>`) declared in the immutable NixOS config.
   The bench tool manages this path as a symlink. This avoids rebuilding NixOS
   configuration on every bench swap.
-- **Concurrency**: The CLI must handle concurrent access safely. Use file
-  locks (`flock`) on `meta/<bench-name>.toml` to prevent races on bench
-  state transitions and VM attachment.
+- **Concurrency**: The CLI must handle concurrent access safely. Use
+  `flock` on `meta/<bench-name>.toml` to prevent races on single-bench
+  state transitions (e.g., two concurrent `bench shelve` calls on the same
+  bench). Use a separate global lock file (`<bench-root>/.lock`) for
+  attach/detach operations, which must enforce cross-bench invariants (a VM
+  may serve only one bench at a time). The global lock is held only for the
+  duration of the attach/detach sequence. `flock` releases automatically on
+  process death, so no stale lock cleanup is needed.
 - **Repo cache**: Bare git clones cached at `<bench-root>/.cache/repos/`,
   keyed by a hash of the source URL. Cache entries are shared across benches
   and not automatically deleted. To reclaim space, the user can manually
