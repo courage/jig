@@ -145,3 +145,52 @@ This is a solid design that makes the right fundamental choices: virtiofs over a
 - Clear ephemeral on attach, not just on deactivate
 
 The design achieves its stated goal: decoupling persistent workspace state from ephemeral VM compute with minimal operational overhead. The virtiofs + symlink approach is pragmatic and avoids the NixOS rebuild tax. The main risks are operational (crash recovery, race conditions) rather than architectural.
+
+---
+
+## Updates made to DESIGN.md
+
+Items addressed from this review:
+
+1. **Atomic symlink swap.** Adopted. The spec now explicitly requires atomic
+   symlink replacement via `symlink()` to a temp path + `rename()` over the
+   target, avoiding the `ln -sf` TOCTOU issue.
+
+2. **Lock covering the VM side of attach/detach.** Adopted. A global lock file
+   at `<bench-root>/.lock` is acquired for the entire attach/detach sequence.
+   This prevents two concurrent attaches from racing on the same VM across
+   different benches.
+
+3. **VM attachment not in metadata.** The `vm` field was removed from bench
+   metadata. Symlinks at `/var/lib/bench-mounts/` are the single source of
+   truth for which VM is attached to which bench. `bench status` and `bench
+   list` determine attachment by scanning symlinks and matching targets to
+   bench data directories.
+
+4. **Stale attachment detection.** `bench status` detects staleness by checking
+   whether the symlinked VM's systemd unit is active. `bench detach` handles
+   stale symlinks gracefully (removes regardless of VM running state).
+
+5. **virtiofsd not invoked directly.** The spec confirms the bench tool manages
+   only the top-level `microvm@<vm-name>.service` unit. virtiofsd is managed by
+   the microvm module as part of the VM's service dependencies.
+
+**Not yet addressed:**
+
+- **virtiofsd crash detection.** `bench status` does not check whether the
+  virtiofsd service unit is healthy separately from the VM unit.
+- **UID mapping assumptions.** Not documented.
+- **virtiofsd thread pool size / performance tuning.** Not mentioned.
+- **virtiofs caching mode documentation.** Not mentioned. The constraint that
+  `cache=auto` must not be changed to `cache=always` (to preserve real-time
+  host visibility) is not stated.
+- **Clear ephemeral on attach.** Not adopted. `ephemeral/` is only cleared on
+  shelve.
+- **Signal handling / cleanup on SIGINT.** Not addressed.
+- **Crash recovery / intent log.** Not addressed. The spec handles "VM fails
+  to start" (remove symlink) but not "tool crashes mid-sequence."
+- **chmod readonly repos.** Not adopted. The readonly distinction remains
+  purely by directory convention, not host-side permissions.
+- **Resource limits / btrfs qgroups on ephemeral.** Not addressed.
+- **Backup/snapshot via btrfs subvolumes.** Not addressed (though `bench fork`
+  provides a manual snapshot-like capability via reflink copy).

@@ -393,3 +393,61 @@ machine. Treat every failure mode as something that *will* happen, not
 something that *might* happen, and design the error reporting and recovery
 accordingly. The measure of a tool is not what it does when everything works --
 it is what it tells you when something breaks.
+
+---
+
+## Updates made to DESIGN.md
+
+Several items from the priority list were addressed:
+
+1. **Per-VM lock / global lock (item 1).** Adopted. A global lock file at
+   `<bench-root>/.lock` is held for the duration of attach/detach operations.
+   This prevents two concurrent `bench attach` calls from racing on the same
+   VM. Per-bench `flock` on `meta/<bench-name>.toml` remains for single-bench
+   state transitions.
+
+2. **Symlink verification (item 2).** Partially addressed. VM attachment is
+   now determined entirely by scanning symlinks in `/var/lib/bench-mounts/` --
+   the `vm` field was removed from metadata. Symlinks are the single source of
+   truth. `bench status` detects staleness by checking whether the symlinked
+   VM's systemd unit is active. However, there is no `bench doctor` command
+   that comprehensively audits all forms of inconsistency.
+
+3. **Machine-readable output (item 6).** Adopted. All commands that produce
+   output support `--format json`. The JSON schema mirrors human-readable
+   output fields.
+
+4. **Atomic TOML writes (item 7).** Not explicitly specified (write-to-temp-
+   and-rename is not mentioned for TOML writes). Remains an implementation
+   detail to address.
+
+5. **Source repo locking during merge (item 8).** Partially addressed. The
+   temporary remote name is now unique per invocation
+   (`bench-merge-<bench-name>-<pid>`), preventing name collisions. However,
+   there is no lock on the source repo itself to prevent concurrent rebases.
+
+6. **Unmerged work warnings (item 9).** Adopted. `bench destroy` checks for
+   unmerged workspaces and aborts with a warning unless `--force` is provided.
+
+7. **Activity timestamps (item 10).** Adopted. Metadata now includes
+   `last_active` (updated on activation) and `last_merged` (updated on
+   successful merge). These enable queries like "benches inactive for more than
+   a week."
+
+8. **Error messages (item 5).** Adopted. The spec mandates that every error
+   answers what happened, why, and what the user can do about it. Three example
+   error messages are included showing the exact remediation commands.
+
+9. **Merge behavior.** The target branch is not auto-advanced. The workspace
+   is not auto-deleted. The result is left as a ref for user inspection. This
+   addresses the "never advance the branch automatically" concern.
+
+**Not yet addressed:**
+
+- Structured logging of state-mutating operations (item 3)
+- Explicit systemd error handling: timeouts, unit state verification, handling
+  of units in transitional states (item 4)
+- `bench doctor` command for comprehensive inconsistency detection (item 5
+  partially)
+- virtiofsd crash detection in `bench status`
+- Crash recovery for the tool itself (intent log or similar)

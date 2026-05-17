@@ -205,3 +205,45 @@ three states to zero. Cut the three merge strategies to a paragraph in
 the docs. What remains will be smaller, easier to build, easier to
 understand, and more useful -- because it will compose with the rest of
 the system instead of trying to replace it.
+
+---
+
+## Updates made to DESIGN.md
+
+The design was substantially reduced in response to this review:
+
+1. **14 commands reduced to 10.** `bench diff`, `bench log`, `bench search`,
+   and `bench gc` were removed. The user runs jj directly against repo paths
+   printed by `bench status`. `bench list` absorbed search as an optional
+   positional filter argument. Two new commands were added (`bench fork` and
+   `bench sync`) that provide capabilities not available through existing tools.
+
+2. **Three lifecycle states reduced to two.** The spec now has only `active`
+   and `shelved`. No `inactive`, no `archived`. Shelving clears `ephemeral/`.
+   Destroying is the only way to reclaim more space. The state machine critique
+   was taken directly: a bench exists or it does not, it is shelved or it is
+   not.
+
+3. **Three merge strategies reduced to one.** `bench merge` performs a rebase
+   only. No `--strategy` flag. The target branch is not auto-advanced and the
+   workspace is not auto-deleted. The command adds a temporary remote, fetches,
+   rebases, removes the remote, and prints the resulting ref for inspection.
+
+4. **`bench diff` and `bench log` removed.** `bench status` prints the
+   host-side path to each writable repo. The user runs `jj log`, `jj diff`, or
+   any other jj command directly. The spec trusts users to use their tools.
+
+5. **`bench gc` removed.** The repo cache is user-managed (`rm -rf
+   .cache/repos/` works). No subcommand for something the OS already handles.
+
+6. **Directory depth acknowledged.** The spec now explicitly states the deep
+   path is a deliberate tradeoff, explains why (self-documenting, enables
+   mechanical reasoning), and notes that `bench status` prints full paths for
+   copy-paste and shell completions mitigate typing cost.
+
+**Not adopted:** The suggestion to reduce to 5 commands total was not fully
+followed. `bench shelve`, `bench merge`, `bench sync`, and `bench fork` remain
+because they perform multi-step operations that are error-prone when done
+manually (e.g., merge involves temporary remotes, fetching, rebasing, and
+cleanup). The meta/data orphan concern (deleting one without the other) is
+acknowledged but not yet addressed with a repair mechanism.

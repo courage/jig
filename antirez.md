@@ -224,3 +224,44 @@ separate `search` command all add concepts without adding proportional value.
 The best systems are not the ones where there is nothing left to add, but the
 ones where there is nothing left to remove. This design has things left to
 remove.
+
+---
+
+## Updates made to DESIGN.md
+
+Most recommendations from this review were adopted:
+
+1. **`search` merged into `list`.** `bench list` now accepts an optional
+   positional `<filter>` argument for substring matching across bench names and
+   descriptions. No separate `search` command.
+
+2. **`diff` and `log` removed.** `bench status` prints repo paths; the user
+   runs `jj log -R /that/path` directly. The spec no longer wraps jj.
+
+3. **`gc` removed.** Cache entries are user-managed. `rm -rf .cache/repos/`
+   is documented as sufficient.
+
+4. **Three-state lifecycle reduced to two.** Only `active` and `shelved`.
+   Shelving clears `ephemeral/`. No `inactive`, no `archived`, no
+   `activate`/`deactivate`/`archive` commands. One toggle: `bench shelve`.
+   Attaching a VM to a shelved bench implicitly activates it.
+
+5. **Merge reduced to one strategy (rebase).** No `--strategy` flag. The
+   target branch is not auto-advanced. The workspace is not auto-deleted.
+   The result is left as a ref for user inspection.
+
+6. **Workspace auto-discovery.** `bench merge` auto-discovers the workspace
+   when there is only one writable repo with one workspace. `--repo` and
+   `--workspace` are required only when ambiguous, with the command listing
+   available options on error.
+
+7. **Command count: 10** (vs. the suggested 8). The two additional commands
+   beyond the suggested set are `bench fork` (reflink copy of an existing
+   bench) and `bench sync` (pull upstream changes into bench copy). Both
+   address real operational needs that cannot be met with existing tools.
+
+8. **`--repo` flag syntax.** The colon-separated syntax was kept (option C
+   from this review: terse syntax, parse from the right, reject ambiguous
+   inputs with clear errors). Parsing rules are documented explicitly.
+   Learnability concern remains a known tradeoff -- the spec includes example
+   error messages that show the expected syntax when parsing fails.

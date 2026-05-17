@@ -524,3 +524,56 @@ In rough priority order:
 10. Add a worked example showing the full lifecycle: create, attach, agent
     does work, review from host, merge back, destroy. This will flush out
     gaps in the spec more effectively than any review comment.
+
+---
+
+## Updates made to DESIGN.md
+
+Items addressed from the recommendations list:
+
+1. **`bench sync` added (item 1).** Adopted. `bench sync <bench-name>
+   [--repo <repo-name>] [--branch <branch>]` pulls upstream changes from
+   the source repo into the bench copy. Uses a temporary remote, fetches,
+   updates the tracked branch bookmark. Does not auto-rebase agent workspaces.
+   Safe to run while a VM is attached.
+
+2. **Merge jj-git export step specified (item 2).** Partially addressed. A
+   "Visibility requirement" paragraph explains that in colocated jj repos, jj
+   automatically exports revisions to git on every operation. Only commits
+   reflected in git refs are fetchable. If an agent has revisions not exported
+   to git (non-colocated config), those changes are not included in the merge.
+   The exact sequence of jj/git commands is not enumerated step-by-step but the
+   boundary is documented.
+
+3. **Attach race condition / VM-level locking (item 3).** Addressed via a
+   global lock file (`<bench-root>/.lock`) held for the duration of
+   attach/detach operations. Atomic symlink replacement (`symlink()` to temp +
+   `rename()`) prevents TOCTOU on the symlink itself. The "write metadata
+   before starting VM" suggestion was not adopted -- the spec still writes the
+   symlink before starting the VM and removes it on failure.
+
+4. **Schema version added (item 5).** Adopted. `schema = 1` field in the TOML
+   metadata. Tool errors on unrecognized schema versions. Missing fields are
+   treated as defaults for forward compatibility.
+
+5. **`bench fork` added (item 6).** Adopted. `bench fork <existing> <new>`
+   reflink-copies the data directory and creates new metadata. Near-instant on
+   btrfs.
+
+6. **`bench list --verbose` parallelism specified (item 7).** Adopted. The
+   spec states jj queries run in parallel across repos and benches. It also
+   notes that `--verbose` is slower than plain `bench list` and cost scales
+   with matching benches.
+
+**Not yet addressed:**
+
+- **Reflink fallback warning (item 4).** `cp --reflink=auto` still silently
+  falls back to full copy. No diagnostic output or filesystem detection.
+- **Graceful shutdown protocol (item 9).** The spec does not state whether
+  ungraceful shutdown is acceptable or define a quiescence signal.
+- **Worked end-to-end example (item 10).** Not added.
+- **jj concurrent access across virtiofs.** Not acknowledged as a risk.
+- **`bench gc` for archived benches (item 8).** `bench gc` was removed
+  entirely. Disk management is user-responsibility. No aggressive cleanup
+  mechanism exists.
+- **Disk usage reporting (apparent vs. actual on btrfs).** Not addressed.

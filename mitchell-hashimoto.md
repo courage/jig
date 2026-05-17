@@ -587,3 +587,77 @@ defaults with explicit escape hatches is the correct pattern.
 Ship it, iterate, and resist the urge to add features before users ask for
 them. The only exceptions are `bench clone` and `--format json` -- you'll
 need both within the first week.
+
+---
+
+## Updates made to DESIGN.md
+
+Most recommendations from this review were adopted:
+
+**CLI ergonomics:**
+
+1. **`bench detach` accepts VM name.** Adopted. `bench detach` now supports
+   `--vm <vm-name>` to detach by VM name instead of bench name.
+
+2. **Shell completions.** Adopted. Implementation notes now specify
+   `clap_complete` for generating completions (bash, zsh, fish) covering
+   subcommands, flags, and dynamic values (bench names, VM names, repo names).
+
+3. **`--repo` flag syntax.** Option C was adopted: keep the colon syntax,
+   parse from the right, document the parsing rules explicitly, reject
+   ambiguous inputs with clear errors.
+
+**State management:**
+
+4. **Lifecycle simplified.** Reduced to two states (active/shelved) rather
+   than three. `bench shelve` is the single transition command. `bench attach`
+   implicitly activates a shelved bench. No `activate`/`deactivate`/`archive`.
+
+**Configuration:**
+
+5. **Global configuration.** Adopted. `~/.config/bench/config.toml` (or
+   `$XDG_CONFIG_HOME`) with `root` and `mount_dir` settings. CLI flags
+   override env vars override config file override defaults. Resolution order
+   is documented.
+
+**Merge behavior:**
+
+6. **Merge does not advance the target branch.** Adopted. The result is left
+   as a ref for user inspection.
+
+7. **Workspace not deleted on merge.** Adopted. Merge leaves the workspace
+   intact.
+
+8. **Dry-run for merge.** Adopted. `--dry-run` performs fetch and prints which
+   revisions would be rebased without actually doing it.
+
+9. **Auto-discovery when unambiguous.** Adopted. `--repo` and `--workspace`
+   are only required when the bench has multiple writable repos or workspaces.
+   When there is exactly one, it is used automatically.
+
+**Operational concerns:**
+
+10. **Error messages include remediation.** Adopted. The spec mandates
+    what/why/what-to-do and includes three example error messages with
+    suggested commands.
+
+11. **Machine-readable output.** Adopted. `--format json` on all commands
+    that produce output, from day one.
+
+12. **`bench fork` (called `bench clone` in this review).** Adopted as
+    `bench fork`. Reflink-copies the data directory, creates new metadata.
+    Near-instant on btrfs.
+
+13. **`bench sync` (called `bench update` in this review).** Adopted. Pulls
+    upstream changes from the source repo into the bench copy via temporary
+    remote and fetch. Does not auto-rebase agent workspaces.
+
+**Not adopted:**
+
+- **`.bench` marker file** for implicit bench name resolution when inside a
+  bench directory. Not yet addressed.
+- **`bench show`** for raw config dump. `bench status` includes repo
+  information but does not dump the raw TOML.
+- **Command help grouping.** Not explicitly specified in the design (an
+  implementation detail for clap configuration).
+- **Logging / verbosity levels (`BENCH_LOG`).** Not yet addressed.

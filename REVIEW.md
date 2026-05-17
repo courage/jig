@@ -135,3 +135,51 @@ Without this, every agent implementation will invent its own bootstrap
 convention, making the bench abstraction leaky. Even if the in-VM experience
 is out of scope for this tool, the spec should define the contract: what
 files/paths agents can rely on and what conventions they must follow.
+
+---
+
+## Updates made to DESIGN.md
+
+All ten issues above have been addressed:
+
+1. **Repo name derivation** -- Resolved. The `--repo` flag now supports
+   `<source>:<mode>:<name>` syntax. Parsing splits from the right. Name is
+   derived from the last path component (stripping `.git`). Collisions are
+   detected at creation time with an error suggesting the explicit name syntax.
+
+2. **jj workspace mechanics** -- Resolved. The spec states agents use
+   `jj workspace add` under `/bench/workspaces/<workspace-name>/`. The merge
+   workflow was rewritten to operate at the git level (temporary remote, fetch,
+   rebase onto target branch) rather than using jj squash.
+
+3. **`bench init` underspecified** -- Resolved by removal. The command no
+   longer exists. `bench create` is the only way to create a bench.
+
+4. **Multi-repo agent coordination** -- Resolved. The spec explicitly states
+   merges are per-repo, agents manage their own workspaces, and there is no
+   atomic cross-repo merge. The "Agent responsibilities" section defines the
+   contract.
+
+5. **No recovery from partial `bench create` failures** -- Resolved. Creation
+   is explicitly atomic: if any step fails, the partially-created data
+   directory is deleted. The repo cache is unaffected by rollback.
+
+6. **`bench destroy` with a VM attached** -- Resolved. It is an error; the
+   user must detach first.
+
+7. **No concept of "done"** -- Resolved. Explicitly declared out of scope.
+   The bench tool measures progress (via jj revision history) but not outcome.
+   Agent status tracking is the responsibility of a higher-level orchestration
+   layer.
+
+8. **prompt.md is writable by the VM** -- Resolved. The spec acknowledges it
+   is a copy, states the agent should treat it as read-only, and notes that
+   modification is harmless since the original remains elsewhere.
+
+9. **Disk space management** -- Resolved. Explicitly deferred: no limits or
+   quotas, `bench status` reports disk usage, user manages cleanup via `bench
+   destroy`. The `bench gc` command was removed entirely.
+
+10. **No description of in-VM agent experience** -- Resolved. The "Agent
+    contract" section defines stable paths, agent responsibilities, what agents
+    must not assume, and what is out of scope for the bench tool.
