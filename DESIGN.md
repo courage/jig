@@ -79,14 +79,24 @@ data directories. `bench list` reads only this directory.
 The `data/<bench-name>/` subtree is what gets mounted into the VM at `/bench`.
 It contains only files the agents need to access.
 
+The host-side path to a file in a writable repo is deep (e.g.,
+`~/benches/data/my-bench/repos/writable/my-project/src/main.rs`). This is a
+deliberate trade-off: the structure makes the layout self-documenting and
+enables the bench tool to reason about repos mechanically. `bench status`
+prints full repo paths for easy copy-paste, and shell completions mitigate
+the typing cost.
+
 ### meta/\<bench-name\>.toml
 
 ```toml
+schema = 1                 # metadata schema version
 [bench]
 name = "my-feature"
 description = "fix auth token refresh bug in session middleware"
 state = "active"           # "active" | "shelved"
 created = "2026-05-16T..."
+last_active = "2026-05-16T..."   # last time state became active
+last_merged = "2026-05-17T..."   # last successful bench merge (optional)
 
 [[repos]]
 name = "my-project"
@@ -99,12 +109,25 @@ source = "https://github.com/org/docs.git"
 writable = false
 ```
 
-All fields are required except `description` (optional but recommended).
-`description` is a short one-line human-readable summary of the bench's
-purpose, used by `bench list`. `source` may be either a local absolute path
-or a URL. When a URL is provided, the tool clones the repo on bench creation
-and caches the bare clone under `<bench-root>/.cache/repos/` keyed by a hash
-of the URL for reuse across benches.
+The top-level `schema` field is a version number for the metadata format.
+The current schema version is `1`. When the tool reads a TOML file with a
+schema version higher than it supports, it errors rather than silently
+misinterpreting fields. When adding new fields in future versions, the tool
+treats missing fields as having their default values, so older metadata files
+remain readable without migration.
+
+All fields are required except `description`, `last_active`, and
+`last_merged` (all optional). `description` is a short one-line
+human-readable summary of the bench's purpose, used by `bench list`.
+`last_active` is updated whenever the bench transitions to active state
+(including on creation). `last_merged` is updated on each successful `bench
+merge`. These timestamps enable queries like "benches inactive for more than
+a week" for cleanup decisions.
+
+`source` may be either a local absolute path or a URL. When a URL is
+provided, the tool clones the repo on bench creation and caches the bare
+clone under `<bench-root>/.cache/repos/` keyed by a hash of the URL for
+reuse across benches.
 
 VM attachment is **not** recorded in metadata. The symlinks at
 `/var/lib/bench-mounts/` are the single source of truth for which VM is
