@@ -1,0 +1,299 @@
+use crate::error::BenchError;
+use std::path::Path;
+use std::process::{Command, Output};
+use std::time::Duration;
+
+/// Run a command, capture stdout/stderr, return structured result.
+pub fn run(cmd: &str, args: &[&str], cwd: Option<&Path>) -> Result<Output, BenchError> {
+    tracing::debug!(cmd, ?args, ?cwd, "exec");
+    let mut command = Command::new(cmd);
+    command.args(args);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    let output = command.output().map_err(|e| BenchError::Io {
+        context: format!("running {cmd}"),
+        source: e,
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(BenchError::Command {
+            context: format!("{cmd} {}", args.join(" ")),
+            detail: stderr.trim().to_string(),
+        });
+    }
+    Ok(output)
+}
+
+/// Run a command allowing failure (returns output regardless of exit code).
+pub fn run_unchecked(cmd: &str, args: &[&str], cwd: Option<&Path>) -> Result<Output, BenchError> {
+    tracing::debug!(cmd, ?args, ?cwd, "exec (unchecked)");
+    let mut command = Command::new(cmd);
+    command.args(args);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    command.output().map_err(|e| BenchError::Io {
+        context: format!("running {cmd}"),
+        source: e,
+    })
+}
+
+pub mod git {
+    use super::*;
+
+    pub fn clone_bare(url: &str, dest: &Path) -> Result<(), BenchError> {
+        run(
+            "git",
+            &["clone", "--bare", url, &dest.to_string_lossy()],
+            None,
+        )
+        .map(|_| ())
+    }
+
+    pub fn clone_from_local(src: &Path, dest: &Path) -> Result<(), BenchError> {
+        run(
+            "git",
+            &[
+                "clone",
+                &src.to_string_lossy(),
+                &dest.to_string_lossy(),
+            ],
+            None,
+        )
+        .map(|_| ())
+    }
+
+    pub fn remove_remotes(repo: &Path) -> Result<(), BenchError> {
+        let output = run("git", &["remote"], Some(repo))?;
+        let remotes = String::from_utf8_lossy(&output.stdout);
+        for remote in remotes.lines() {
+            let remote = remote.trim();
+            if !remote.is_empty() {
+                run("git", &["remote", "remove", remote], Some(repo))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn add_remote(repo: &Path, name: &str, url: &str) -> Result<(), BenchError> {
+        run("git", &["remote", "add", name, url], Some(repo)).map(|_| ())
+    }
+
+    pub fn fetch_remote(repo: &Path, remote: &str) -> Result<(), BenchError> {
+        run("git", &["fetch", remote], Some(repo)).map(|_| ())
+    }
+
+    pub fn remove_remote(repo: &Path, name: &str) -> Result<(), BenchError> {
+        run("git", &["remote", "remove", name], Some(repo)).map(|_| ())
+    }
+
+    pub fn rev_parse(repo: &Path, rev: &str) -> Result<String, BenchError> {
+        let output = run("git", &["rev-parse", rev], Some(repo))?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    pub fn log_oneline(repo: &Path, range: &str) -> Result<String, BenchError> {
+        let output = run(
+            "git",
+            &["log", "--oneline", range],
+            Some(repo),
+        )?;
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    }
+}
+
+pub mod jj {
+    use super::*;
+
+    pub fn init_colocate(repo: &Path) -> Result<(), BenchError> {
+        run("jj", &["git", "init", "--colocate"], Some(repo)).map(|_| ())
+    }
+
+    pub fn workspace_list(repo: &Path) -> Result<Vec<String>, BenchError> {
+        let output = run("jj", &["workspace", "list"], Some(repo))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(stdout
+            .lines()
+            .filter_map(|line| {
+                let name = line.split_whitespace().next()?;
+                if name.is_empty() {
+                    None
+                } else {
+                    Some(name.to_string())
+                }
+            })
+            .collect())
+    }
+
+    pub fn log(repo: &Path, extra_args: &[&str]) -> Result<String, BenchError> {
+        let mut args = vec!["log"];
+        args.extend_from_slice(extra_args);
+        let output = run("jj", &args, Some(repo))?;
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    }
+}
+
+pub mod systemctl {
+    use super::*;
+
+    const TIMEOUT_SECS: u64 = 30;
+
+    pub fn stop_vm(vm_name: &str) -> Result<(), BenchError> {
+        let unit = format!("microvm@{vm_name}.service");
+        // Use --no-block=false (default) so systemctl blocks until stopped
+        run_with_timeout("systemctl", &["stop", &unit], TIMEOUT_SECS)
+    }
+
+    pub fn start_vm(vm_name: &str) -> Result<(), BenchError> {
+        let unit = format!("microvm@{vm_name}.service");
+        run_with_timeout("systemctl", &["start", &unit], TIMEOUT_SECS)?;
+        verify_active(vm_name)
+    }
+
+    pub fn is_active(vm_name: &str) -> Result<bool, BenchError> {
+        let unit = format!("microvm@{vm_name}.service");
+        let output = run_unchecked("systemctl", &["is-active", &unit], None)?;
+        Ok(output.status.success())
+    }
+
+    fn verify_active(vm_name: &str) -> Result<(), BenchError> {
+        for _ in 0..5 {
+            if is_active(vm_name)? {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        Err(BenchError::VmStartFailed {
+            vm: vm_name.to_string(),
+            reason: "unit did not reach active state after start".to_string(),
+        })
+    }
+
+    fn run_with_timeout(cmd: &str, args: &[&str], timeout_secs: u64) -> Result<(), BenchError> {
+        tracing::debug!(cmd, ?args, timeout_secs, "exec with timeout");
+        let mut child = Command::new(cmd)
+            .args(args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| BenchError::Io {
+                context: format!("running {cmd}"),
+                source: e,
+            })?;
+
+        let timeout = Duration::from_secs(timeout_secs);
+        let start = std::time::Instant::now();
+        loop {
+            match child.try_wait().map_err(|e| BenchError::Io {
+                context: format!("waiting for {cmd}"),
+                source: e,
+            })? {
+                Some(status) => {
+                    if status.success() {
+                        return Ok(());
+                    }
+                    // Read stderr for the error message
+                    let mut stderr_buf = Vec::new();
+                    if let Some(mut stderr) = child.stderr.take() {
+                        use std::io::Read;
+                        let _ = stderr.read_to_end(&mut stderr_buf);
+                    }
+                    let stderr = String::from_utf8_lossy(&stderr_buf);
+                    return Err(BenchError::Command {
+                        context: format!("{cmd} {}", args.join(" ")),
+                        detail: stderr.trim().to_string(),
+                    });
+                }
+                None => {
+                    if start.elapsed() > timeout {
+                        let _ = child.kill();
+                        return Err(BenchError::Command {
+                            context: format!("{cmd} {}", args.join(" ")),
+                            detail: format!("timed out after {timeout_secs}s"),
+                        });
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+        }
+    }
+}
+
+/// Trait for VM management, enabling test doubles.
+pub trait VmManager {
+    fn stop(&self, vm: &str) -> Result<(), BenchError>;
+    fn start(&self, vm: &str) -> Result<(), BenchError>;
+    fn is_active(&self, vm: &str) -> Result<bool, BenchError>;
+}
+
+/// Real implementation using systemd.
+pub struct SystemdVmManager;
+
+impl VmManager for SystemdVmManager {
+    fn stop(&self, vm: &str) -> Result<(), BenchError> {
+        systemctl::stop_vm(vm)
+    }
+    fn start(&self, vm: &str) -> Result<(), BenchError> {
+        systemctl::start_vm(vm)
+    }
+    fn is_active(&self, vm: &str) -> Result<bool, BenchError> {
+        systemctl::is_active(vm)
+    }
+}
+
+#[cfg(test)]
+pub mod test_support {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// Test VM manager that records calls and returns configurable responses.
+    pub struct TestVmManager {
+        pub calls: RefCell<Vec<(String, String)>>,
+        pub active_vms: RefCell<std::collections::HashSet<String>>,
+        pub fail_start: RefCell<Option<String>>,
+    }
+
+    impl TestVmManager {
+        pub fn new() -> Self {
+            TestVmManager {
+                calls: RefCell::new(Vec::new()),
+                active_vms: RefCell::new(std::collections::HashSet::new()),
+                fail_start: RefCell::new(None),
+            }
+        }
+    }
+
+    impl VmManager for TestVmManager {
+        fn stop(&self, vm: &str) -> Result<(), BenchError> {
+            self.calls
+                .borrow_mut()
+                .push(("stop".to_string(), vm.to_string()));
+            self.active_vms.borrow_mut().remove(vm);
+            Ok(())
+        }
+
+        fn start(&self, vm: &str) -> Result<(), BenchError> {
+            self.calls
+                .borrow_mut()
+                .push(("start".to_string(), vm.to_string()));
+            if let Some(ref fail_vm) = *self.fail_start.borrow() {
+                if fail_vm == vm {
+                    return Err(BenchError::VmStartFailed {
+                        vm: vm.to_string(),
+                        reason: "test failure".to_string(),
+                    });
+                }
+            }
+            self.active_vms.borrow_mut().insert(vm.to_string());
+            Ok(())
+        }
+
+        fn is_active(&self, vm: &str) -> Result<bool, BenchError> {
+            self.calls
+                .borrow_mut()
+                .push(("is_active".to_string(), vm.to_string()));
+            Ok(self.active_vms.borrow().contains(vm))
+        }
+    }
+}

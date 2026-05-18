@@ -1,0 +1,162 @@
+use crate::cli::OutputFormat;
+use crate::commands::helpers;
+use crate::commands::CommandOutput;
+use crate::config::Config;
+use crate::error::BenchError;
+use crate::types::BenchPaths;
+
+struct StatusOutput {
+    name: String,
+    description: Option<String>,
+    state: String,
+    created: String,
+    last_active: Option<String>,
+    last_merged: Option<String>,
+    vm: Option<String>,
+    vm_stale: bool,
+    repos: Vec<RepoStatus>,
+    disk_usage: Option<String>,
+}
+
+struct RepoStatus {
+    name: String,
+    source: String,
+    writable: bool,
+    host_path: String,
+}
+
+impl CommandOutput for StatusOutput {
+    fn print_human(&self) {
+        println!("Bench: {}", self.name);
+        if let Some(ref desc) = self.description {
+            println!("  Description: {desc}");
+        }
+        println!("  State: {}", self.state);
+        println!("  Created: {}", self.created);
+        if let Some(ref la) = self.last_active {
+            println!("  Last active: {la}");
+        }
+        if let Some(ref lm) = self.last_merged {
+            println!("  Last merged: {lm}");
+        }
+
+        match &self.vm {
+            Some(vm) if self.vm_stale => {
+                println!("  VM: {vm} (STALE — unit not active)");
+            }
+            Some(vm) => {
+                println!("  VM: {vm}");
+                println!("  Note: VM attached; repos may be under active modification.");
+            }
+            None => {
+                println!("  VM: (none)");
+            }
+        }
+
+        println!("  Repos:");
+        for repo in &self.repos {
+            let mode = if repo.writable { "rw" } else { "ro" };
+            println!("    {} ({}) — source: {}", repo.name, mode, repo.source);
+            println!("      host path: {}", repo.host_path);
+        }
+
+        if let Some(ref du) = self.disk_usage {
+            println!("  Disk usage: {du}");
+        }
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name,
+            "description": self.description,
+            "state": self.state,
+            "created": self.created,
+            "last_active": self.last_active,
+            "last_merged": self.last_merged,
+            "vm": self.vm,
+            "vm_stale": self.vm_stale,
+            "repos": self.repos.iter().map(|r| serde_json::json!({
+                "name": r.name,
+                "source": r.source,
+                "writable": r.writable,
+                "host_path": r.host_path,
+            })).collect::<Vec<_>>(),
+            "disk_usage": self.disk_usage,
+        })
+    }
+}
+
+pub fn run(config: &Config, name: &str, format: &OutputFormat) -> Result<(), BenchError> {
+    let meta = helpers::read_meta(&config.root, name)?;
+    let paths = BenchPaths::new(&config.root, name);
+
+    // Check VM attachment
+    let vm = helpers::find_vm_for_bench(config, name)?;
+    let vm_stale = if let Some(ref vm_name) = vm {
+        // Check if the systemd unit is actually running
+        match crate::exec::systemctl::is_active(vm_name) {
+            Ok(active) => !active,
+            Err(_) => true, // can't check, assume stale
+        }
+    } else {
+        false
+    };
+
+    // Build repo status
+    let repos: Vec<RepoStatus> = meta
+        .repos
+        .iter()
+        .map(|r| {
+            let host_path = if r.writable {
+                paths.repos_writable.join(&r.name)
+            } else {
+                paths.repos_readonly.join(&r.name)
+            };
+            RepoStatus {
+                name: r.name.clone(),
+                source: r.source.clone(),
+                writable: r.writable,
+                host_path: host_path.to_string_lossy().to_string(),
+            }
+        })
+        .collect();
+
+    // Compute disk usage (best-effort)
+    let disk_usage = compute_disk_usage(&paths.data_dir);
+
+    let output = StatusOutput {
+        name: meta.bench.name.clone(),
+        description: meta.bench.description.clone(),
+        state: meta.bench.state.to_string(),
+        created: meta.bench.created.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+        last_active: meta
+            .bench
+            .last_active
+            .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string()),
+        last_merged: meta
+            .bench
+            .last_merged
+            .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string()),
+        vm,
+        vm_stale,
+        repos,
+        disk_usage,
+    };
+    output.print(format);
+    Ok(())
+}
+
+fn compute_disk_usage(data_dir: &std::path::Path) -> Option<String> {
+    let output = std::process::Command::new("du")
+        .args(["-sh"])
+        .arg(data_dir)
+        .output()
+        .ok()?;
+    if output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let size = stdout.split_whitespace().next()?;
+        Some(size.to_string())
+    } else {
+        None
+    }
+}
