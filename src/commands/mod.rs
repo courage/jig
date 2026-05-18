@@ -81,10 +81,7 @@ pub mod helpers {
             context: format!("serializing metadata for bench \"{}\"", name),
             source: e,
         })?;
-        std::fs::write(&paths.meta_file, content).map_err(|e| BenchError::Io {
-            context: format!("writing metadata for bench \"{}\"", name),
-            source: e,
-        })?;
+        crate::fs::atomic_write_file(&paths.meta_file, content.as_bytes())?;
         Ok(())
     }
 

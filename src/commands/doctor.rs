@@ -6,16 +6,28 @@ use std::collections::HashSet;
 
 struct DoctorOutput {
     issues: Vec<String>,
+    fixed: Vec<String>,
 }
 
 impl CommandOutput for DoctorOutput {
     fn print_human(&self) {
-        if self.issues.is_empty() {
+        if self.issues.is_empty() && self.fixed.is_empty() {
             println!("All clear. No issues found.");
         } else {
-            println!("Found {} issue(s):\n", self.issues.len());
-            for (i, issue) in self.issues.iter().enumerate() {
-                println!("  {}. {}", i + 1, issue);
+            if !self.fixed.is_empty() {
+                println!("Fixed {} issue(s):\n", self.fixed.len());
+                for (i, fix) in self.fixed.iter().enumerate() {
+                    println!("  {}. {}", i + 1, fix);
+                }
+                if !self.issues.is_empty() {
+                    println!();
+                }
+            }
+            if !self.issues.is_empty() {
+                println!("Found {} unfixed issue(s):\n", self.issues.len());
+                for (i, issue) in self.issues.iter().enumerate() {
+                    println!("  {}. {}", i + 1, issue);
+                }
             }
         }
     }
@@ -24,12 +36,15 @@ impl CommandOutput for DoctorOutput {
         serde_json::json!({
             "issues": self.issues,
             "issue_count": self.issues.len(),
+            "fixed": self.fixed,
+            "fixed_count": self.fixed.len(),
         })
     }
 }
 
-pub fn run(config: &Config, format: &OutputFormat) -> Result<(), BenchError> {
+pub fn run(config: &Config, fix: bool, format: &OutputFormat) -> Result<(), BenchError> {
     let mut issues = Vec::new();
+    let mut fixed = Vec::new();
 
     // 1. Scan meta/ for all .toml files
     let meta_dir = config.root.join("meta");
@@ -81,16 +96,49 @@ pub fn run(config: &Config, format: &OutputFormat) -> Result<(), BenchError> {
 
     // 3. Orphaned data: data dirs with no metadata
     for name in data_names.difference(&meta_names) {
-        issues.push(format!(
-            "Orphaned data directory: data/{name}/ (no matching metadata)"
-        ));
+        if fix {
+            let trash_dir = config.root.join(".trash");
+            let _ = std::fs::create_dir_all(&trash_dir);
+            let src = data_dir.join(name);
+            let dst = trash_dir.join(name);
+            match std::fs::rename(&src, &dst) {
+                Ok(()) => {
+                    fixed.push(format!(
+                        "Moved orphaned data directory data/{name}/ to .trash/{name}/"
+                    ));
+                }
+                Err(e) => {
+                    issues.push(format!(
+                        "Orphaned data directory: data/{name}/ (failed to move: {e})"
+                    ));
+                }
+            }
+        } else {
+            issues.push(format!(
+                "Orphaned data directory: data/{name}/ (no matching metadata)"
+            ));
+        }
     }
 
     // 4. Orphaned meta: metadata with no data directory
     for name in meta_names.difference(&data_names) {
-        issues.push(format!(
-            "Orphaned metadata: meta/{name}.toml (no matching data directory)"
-        ));
+        if fix {
+            let meta_file = meta_dir.join(format!("{name}.toml"));
+            match std::fs::remove_file(&meta_file) {
+                Ok(()) => {
+                    fixed.push(format!("Removed orphaned metadata: meta/{name}.toml"));
+                }
+                Err(e) => {
+                    issues.push(format!(
+                        "Orphaned metadata: meta/{name}.toml (failed to remove: {e})"
+                    ));
+                }
+            }
+        } else {
+            issues.push(format!(
+                "Orphaned metadata: meta/{name}.toml (no matching data directory)"
+            ));
+        }
     }
 
     // 5. Scan mount_dir symlinks
@@ -107,10 +155,27 @@ pub fn run(config: &Config, format: &OutputFormat) -> Result<(), BenchError> {
                     match std::fs::read_link(&path) {
                         Ok(target) => {
                             if !target.exists() {
-                                issues.push(format!(
-                                    "Broken symlink: {vm_name} → {} (target missing)",
-                                    target.display()
-                                ));
+                                if fix {
+                                    match std::fs::remove_file(&path) {
+                                        Ok(()) => {
+                                            fixed.push(format!(
+                                                "Removed broken symlink: {vm_name} → {}",
+                                                target.display()
+                                            ));
+                                        }
+                                        Err(e) => {
+                                            issues.push(format!(
+                                                "Broken symlink: {vm_name} → {} (failed to remove: {e})",
+                                                target.display()
+                                            ));
+                                        }
+                                    }
+                                } else {
+                                    issues.push(format!(
+                                        "Broken symlink: {vm_name} → {} (target missing)",
+                                        target.display()
+                                    ));
+                                }
                             } else {
                                 // Check if target is a known bench data dir
                                 let bench_name = target
@@ -124,9 +189,15 @@ pub fn run(config: &Config, format: &OutputFormat) -> Result<(), BenchError> {
                                     ));
                                 }
 
-                                // Check if VM unit is active
-                                match crate::exec::systemctl::is_active(vm_name) {
-                                    Ok(false) => {
+                                // Check VM unit state
+                                match crate::exec::systemctl::vm_state(vm_name) {
+                                    Ok(crate::exec::VmState::Active) => {} // fine
+                                    Ok(crate::exec::VmState::Failed) => {
+                                        issues.push(format!(
+                                            "VM {vm_name} is in failed state (symlink exists)"
+                                        ));
+                                    }
+                                    Ok(crate::exec::VmState::Inactive) => {
                                         issues.push(format!(
                                             "VM {vm_name} not running but symlink exists (stale attachment)"
                                         ));
@@ -134,7 +205,6 @@ pub fn run(config: &Config, format: &OutputFormat) -> Result<(), BenchError> {
                                     Err(_) => {
                                         // Can't check — might be on a system without systemctl
                                     }
-                                    Ok(true) => {} // fine
                                 }
                             }
                         }
@@ -149,21 +219,43 @@ pub fn run(config: &Config, format: &OutputFormat) -> Result<(), BenchError> {
         }
     }
 
-    // 6. Check for stale intent log
-    match crate::intent::check_stale_intent(&config.root) {
-        Ok(Some(intent)) => {
-            issues.push(format!(
-                "Stale intent log found (PID {} no longer running): {:?}",
-                intent.pid, intent.operation
-            ));
+    // 6. Check for stale intent logs
+    match crate::intent::check_stale_intents(&config.root) {
+        Ok(stale) => {
+            for (path, intent) in &stale {
+                if fix {
+                    match crate::intent::recover(&config.root, config, path, intent) {
+                        Ok(()) => {
+                            fixed.push(format!(
+                                "Recovered stale intent (PID {}): {:?}",
+                                intent.pid, intent.operation
+                            ));
+                        }
+                        Err(e) => {
+                            issues.push(format!(
+                                "Stale intent log {} (PID {}, recovery failed: {e}): {:?}",
+                                path.display(),
+                                intent.pid,
+                                intent.operation
+                            ));
+                        }
+                    }
+                } else {
+                    issues.push(format!(
+                        "Stale intent log {} (PID {} no longer running): {:?}",
+                        path.display(),
+                        intent.pid,
+                        intent.operation
+                    ));
+                }
+            }
         }
-        Ok(None) => {}
         Err(e) => {
-            issues.push(format!("Cannot read intent log: {e}"));
+            issues.push(format!("Cannot read intent logs: {e}"));
         }
     }
 
-    let output = DoctorOutput { issues };
+    let output = DoctorOutput { issues, fixed };
     output.print(format);
     Ok(())
 }

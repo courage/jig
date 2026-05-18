@@ -97,7 +97,11 @@ pub enum Command {
         branch: String,
     },
     /// Check for and report inconsistencies
-    Doctor {},
+    Doctor {
+        /// Automatically fix issues where possible
+        #[arg(long)]
+        fix: bool,
+    },
     /// Generate shell completions
     Completions { shell: clap_complete::Shell },
 }

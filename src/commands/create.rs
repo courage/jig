@@ -53,12 +53,7 @@ pub fn run(
     // 1. Parse repo flags
     let parsed: Vec<_> = repo_flags
         .iter()
-        .map(|f| {
-            parse_repo_flag(f).map_err(|detail| BenchError::Command {
-                context: "parsing --repo flag".to_string(),
-                detail,
-            })
-        })
+        .map(|f| parse_repo_flag(f))
         .collect::<Result<_, _>>()?;
 
     // 2. Derive names, detect collisions
@@ -97,7 +92,7 @@ pub fn run(
     }
 
     // 4. Write intent
-    crate::intent::write_intent(
+    let intent_path = crate::intent::write_intent(
         &config.root,
         &crate::intent::IntentLog {
             operation: crate::intent::Operation::Create {
@@ -127,7 +122,7 @@ pub fn run(
             // URL: clone via bare cache
             let cache_dir = config.root.join(".cache").join("repos");
             std::fs::create_dir_all(&cache_dir).map_err(|e| BenchError::Io {
-                context: format!("creating repo cache directory"),
+                context: "creating repo cache directory".to_string(),
                 source: e,
             })?;
             let mut hasher = Sha256::new();
@@ -194,7 +189,7 @@ pub fn run(
 
     // 10. Success — disarm rollback guard
     guard.disarm();
-    crate::intent::clear_intent(&config.root)?;
+    crate::intent::clear_intent(&intent_path)?;
 
     tracing::info!(bench = name, "bench created");
 

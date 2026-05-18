@@ -8,6 +8,7 @@ pub fn run(cmd: &str, args: &[&str], cwd: Option<&Path>) -> Result<Output, Bench
     tracing::debug!(cmd, ?args, ?cwd, "exec");
     let mut command = Command::new(cmd);
     command.args(args);
+    command.stdin(std::process::Stdio::null());
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
@@ -22,6 +23,11 @@ pub fn run(cmd: &str, args: &[&str], cwd: Option<&Path>) -> Result<Output, Bench
             detail: stderr.trim().to_string(),
         });
     }
+    // Log non-empty stderr on success (e.g. git warnings)
+    if !output.stderr.is_empty() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        tracing::debug!(cmd, stderr = %stderr.trim(), "subprocess stderr on success");
+    }
     Ok(output)
 }
 
@@ -30,6 +36,7 @@ pub fn run_unchecked(cmd: &str, args: &[&str], cwd: Option<&Path>) -> Result<Out
     tracing::debug!(cmd, ?args, ?cwd, "exec (unchecked)");
     let mut command = Command::new(cmd);
     command.args(args);
+    command.stdin(std::process::Stdio::null());
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
@@ -43,25 +50,48 @@ pub mod git {
     use super::*;
 
     pub fn clone_bare(url: &str, dest: &Path) -> Result<(), BenchError> {
-        run(
-            "git",
-            &["clone", "--bare", url, &dest.to_string_lossy()],
-            None,
-        )
-        .map(|_| ())
+        // Build Command directly to avoid to_string_lossy() corrupting non-UTF-8 paths
+        tracing::debug!(url, dest = %dest.display(), "git clone --bare");
+        let output = Command::new("git")
+            .args(["clone", "--bare", url])
+            .arg(dest)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| BenchError::Io {
+                context: "running git clone --bare".to_string(),
+                source: e,
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(BenchError::GitFailed {
+                context: format!("clone --bare {url}"),
+                detail: stderr.trim().to_string(),
+            });
+        }
+        Ok(())
     }
 
     pub fn clone_from_local(src: &Path, dest: &Path) -> Result<(), BenchError> {
-        run(
-            "git",
-            &[
-                "clone",
-                &src.to_string_lossy(),
-                &dest.to_string_lossy(),
-            ],
-            None,
-        )
-        .map(|_| ())
+        // Build Command directly to avoid to_string_lossy() corrupting non-UTF-8 paths
+        tracing::debug!(src = %src.display(), dest = %dest.display(), "git clone");
+        let output = Command::new("git")
+            .arg("clone")
+            .arg(src)
+            .arg(dest)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| BenchError::Io {
+                context: "running git clone".to_string(),
+                source: e,
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(BenchError::GitFailed {
+                context: format!("clone {}", src.display()),
+                detail: stderr.trim().to_string(),
+            });
+        }
+        Ok(())
     }
 
     pub fn remove_remotes(repo: &Path) -> Result<(), BenchError> {
@@ -136,6 +166,14 @@ pub mod jj {
     }
 }
 
+/// Tri-state VM unit status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VmState {
+    Active,
+    Inactive,
+    Failed,
+}
+
 pub mod systemctl {
     use super::*;
 
@@ -144,7 +182,8 @@ pub mod systemctl {
     pub fn stop_vm(vm_name: &str) -> Result<(), BenchError> {
         let unit = format!("microvm@{vm_name}.service");
         // Use --no-block=false (default) so systemctl blocks until stopped
-        run_with_timeout("systemctl", &["stop", &unit], TIMEOUT_SECS)
+        run_with_timeout("systemctl", &["stop", &unit], TIMEOUT_SECS)?;
+        verify_inactive(vm_name)
     }
 
     pub fn start_vm(vm_name: &str) -> Result<(), BenchError> {
@@ -154,9 +193,19 @@ pub mod systemctl {
     }
 
     pub fn is_active(vm_name: &str) -> Result<bool, BenchError> {
+        Ok(vm_state(vm_name)? == VmState::Active)
+    }
+
+    /// Query the tri-state status of a VM unit.
+    pub fn vm_state(vm_name: &str) -> Result<VmState, BenchError> {
         let unit = format!("microvm@{vm_name}.service");
         let output = run_unchecked("systemctl", &["is-active", &unit], None)?;
-        Ok(output.status.success())
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        match stdout.trim() {
+            "active" => Ok(VmState::Active),
+            "failed" => Ok(VmState::Failed),
+            _ => Ok(VmState::Inactive),
+        }
     }
 
     fn verify_active(vm_name: &str) -> Result<(), BenchError> {
@@ -172,10 +221,22 @@ pub mod systemctl {
         })
     }
 
+    fn verify_inactive(vm_name: &str) -> Result<(), BenchError> {
+        for _ in 0..5 {
+            if !is_active(vm_name)? {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        tracing::warn!(vm = vm_name, "unit still active after stop, proceeding anyway");
+        Ok(())
+    }
+
     fn run_with_timeout(cmd: &str, args: &[&str], timeout_secs: u64) -> Result<(), BenchError> {
         tracing::debug!(cmd, ?args, timeout_secs, "exec with timeout");
         let mut child = Command::new(cmd)
             .args(args)
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -202,7 +263,7 @@ pub mod systemctl {
                         let _ = stderr.read_to_end(&mut stderr_buf);
                     }
                     let stderr = String::from_utf8_lossy(&stderr_buf);
-                    return Err(BenchError::Command {
+                    return Err(BenchError::SystemctlFailed {
                         context: format!("{cmd} {}", args.join(" ")),
                         detail: stderr.trim().to_string(),
                     });
@@ -210,9 +271,11 @@ pub mod systemctl {
                 None => {
                     if start.elapsed() > timeout {
                         let _ = child.kill();
-                        return Err(BenchError::Command {
+                        // Reap the zombie process
+                        let _ = child.wait();
+                        return Err(BenchError::Timeout {
                             context: format!("{cmd} {}", args.join(" ")),
-                            detail: format!("timed out after {timeout_secs}s"),
+                            timeout_secs,
                         });
                     }
                     std::thread::sleep(Duration::from_millis(250));

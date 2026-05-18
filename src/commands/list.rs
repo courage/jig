@@ -7,6 +7,7 @@ use crate::types::BenchState;
 
 struct ListOutput {
     benches: Vec<BenchEntry>,
+    verbose: bool,
 }
 
 struct BenchEntry {
@@ -35,28 +36,49 @@ impl CommandOutput for ListOutput {
             .max(4);
         let max_state = 7; // "shelved" is longest
 
-        println!(
-            "{:<width_name$}  {:<width_state$}  {:<8}  {}",
-            "NAME",
-            "STATE",
-            "VM",
-            "DESCRIPTION",
-            width_name = max_name,
-            width_state = max_state,
-        );
-
-        for b in &self.benches {
-            let vm = b.vm.as_deref().unwrap_or("-");
-            let desc = b.description.as_deref().unwrap_or("");
+        if self.verbose {
             println!(
-                "{:<width_name$}  {:<width_state$}  {:<8}  {}",
-                b.name,
-                b.state.to_string(),
-                vm,
-                desc,
-                width_name = max_name,
-                width_state = max_state,
+                "{:<width_name$}  {:<width_state$}  {:<8}  {:<18}  {:<20}  DESCRIPTION",
+                "NAME", "STATE", "VM", "CREATED", "REPOS",
+                width_name = max_name, width_state = max_state,
             );
+
+            for b in &self.benches {
+                let vm = b.vm.as_deref().unwrap_or("-");
+                let desc = b.description.as_deref().unwrap_or("");
+                let repos = b.repos.join(", ");
+                println!(
+                    "{:<width_name$}  {:<width_state$}  {:<8}  {:<18}  {:<20}  {}",
+                    b.name,
+                    b.state.to_string(),
+                    vm,
+                    b.created,
+                    repos,
+                    desc,
+                    width_name = max_name,
+                    width_state = max_state,
+                );
+            }
+        } else {
+            println!(
+                "{:<width_name$}  {:<width_state$}  {:<8}  DESCRIPTION",
+                "NAME", "STATE", "VM",
+                width_name = max_name, width_state = max_state,
+            );
+
+            for b in &self.benches {
+                let vm = b.vm.as_deref().unwrap_or("-");
+                let desc = b.description.as_deref().unwrap_or("");
+                println!(
+                    "{:<width_name$}  {:<width_state$}  {:<8}  {}",
+                    b.name,
+                    b.state.to_string(),
+                    vm,
+                    desc,
+                    width_name = max_name,
+                    width_state = max_state,
+                );
+            }
         }
     }
 
@@ -78,7 +100,7 @@ pub fn run(
     config: &Config,
     filter: Option<&str>,
     state_filter: Option<&str>,
-    _verbose: bool,
+    verbose: bool,
     format: &OutputFormat,
 ) -> Result<(), BenchError> {
     // Parse state filter
@@ -140,7 +162,7 @@ pub fn run(
         });
     }
 
-    let output = ListOutput { benches };
+    let output = ListOutput { benches, verbose };
     output.print(format);
     Ok(())
 }

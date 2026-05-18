@@ -80,6 +80,23 @@ pub enum BenchError {
     #[error("{context}: {detail}")]
     Command { context: String, detail: String },
 
+    // --- Subprocess errors (split from Command) ---
+    #[error("git {context}: {detail}")]
+    GitFailed { context: String, detail: String },
+
+    #[error("systemctl {context}: {detail}")]
+    SystemctlFailed { context: String, detail: String },
+
+    #[error("copy {context}: {detail}")]
+    CopyFailed { context: String, detail: String },
+
+    #[error("{context}: timed out after {timeout_secs}s")]
+    Timeout { context: String, timeout_secs: u64 },
+
+    // --- Repo spec errors ---
+    #[error("{0}")]
+    InvalidRepoSpec(String),
+
     // --- Lock errors ---
     #[error("Another bench operation is in progress (lock held on {path}).\nWait for it to finish, or check for stale locks with: bench doctor")]
     LockContention { path: PathBuf },
@@ -110,6 +127,11 @@ impl BenchError {
             BenchError::TomlSerialize { .. } => "TomlSerialize",
             BenchError::TomlParse { .. } => "TomlParse",
             BenchError::Command { .. } => "Command",
+            BenchError::GitFailed { .. } => "GitFailed",
+            BenchError::SystemctlFailed { .. } => "SystemctlFailed",
+            BenchError::CopyFailed { .. } => "CopyFailed",
+            BenchError::Timeout { .. } => "Timeout",
+            BenchError::InvalidRepoSpec(_) => "InvalidRepoSpec",
             BenchError::LockContention { .. } => "LockContention",
         }
     }

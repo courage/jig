@@ -1,3 +1,13 @@
+//! File-based locking for concurrent bench operations.
+//!
+//! # Lock ordering (acquire in this order to prevent deadlocks)
+//!
+//! 1. **Global lock** (`<root>/.lock`) — serializes VM attach/detach/shelve
+//! 2. **Per-bench lock** (`<root>/meta/<name>.lock`) — per-bench mutations
+//! 3. **Source repo lock** (`<source>/.git/bench-merge.lock`) — merge operations
+//!
+//! Read-only commands (list, status, doctor) skip locks entirely.
+
 use crate::error::BenchError;
 use nix::fcntl::{Flock, FlockArg};
 use std::fs::{File, OpenOptions};
@@ -11,6 +21,7 @@ pub struct FileLock {
 impl FileLock {
     /// Acquire exclusive lock, non-blocking.
     /// Returns LockContention error if lock is already held.
+    #[must_use = "lock is released when the returned FileLock is dropped"]
     pub fn try_acquire(path: &Path) -> Result<Self, BenchError> {
         let file = OpenOptions::new()
             .read(true)
@@ -38,6 +49,7 @@ impl FileLock {
     }
 
     /// Acquire shared (read) lock, non-blocking.
+    #[must_use = "lock is released when the returned FileLock is dropped"]
     pub fn try_acquire_shared(path: &Path) -> Result<Self, BenchError> {
         let file = OpenOptions::new()
             .read(true)

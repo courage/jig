@@ -103,7 +103,7 @@ impl BenchPaths {
 /// We find mode by scanning from the right: the rightmost segment that is
 /// "rw" or "ro" is the mode delimiter. Everything to its left is the source,
 /// everything to its right (if any) is the explicit name.
-pub fn parse_repo_flag(value: &str) -> Result<RepoFlag, String> {
+pub fn parse_repo_flag(value: &str) -> Result<RepoFlag, crate::error::BenchError> {
     // Try 3-part split first: <…>:<mode>:<name>
     if let Some((rest, name)) = value.rsplit_once(':') {
         if let Some((source, mode)) = rest.rsplit_once(':') {
@@ -125,7 +125,7 @@ pub fn parse_repo_flag(value: &str) -> Result<RepoFlag, String> {
         }
     }
 
-    Err(format!(
+    Err(crate::error::BenchError::InvalidRepoSpec(format!(
         "Invalid repo spec: \"{value}\"\n\
          Expected: <source>:<mode> or <source>:<mode>:<name>\n  \
          where mode is 'rw' or 'ro'\n\
@@ -133,7 +133,7 @@ pub fn parse_repo_flag(value: &str) -> Result<RepoFlag, String> {
          --repo /path/to/repo:rw\n  \
          --repo https://github.com/org/repo.git:ro\n  \
          --repo /path/to/repo:rw:my-name"
-    ))
+    )))
 }
 
 fn is_mode(s: &str) -> bool {
@@ -144,7 +144,12 @@ fn is_mode(s: &str) -> bool {
 pub fn derive_repo_name(source: &str) -> String {
     let path = source.trim_end_matches('/');
     let basename = path.rsplit('/').next().unwrap_or(path);
-    basename.strip_suffix(".git").unwrap_or(basename).to_string()
+    let name = basename.strip_suffix(".git").unwrap_or(basename);
+    if name.is_empty() {
+        "unnamed-repo".to_string()
+    } else {
+        name.to_string()
+    }
 }
 
 #[cfg(test)]

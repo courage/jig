@@ -90,7 +90,7 @@ pub fn run_with_vm_manager(
     }
 
     // 6. Write intent log
-    crate::intent::write_intent(
+    let intent_path = crate::intent::write_intent(
         &config.root,
         &IntentLog {
             operation: Operation::Attach {
@@ -108,10 +108,17 @@ pub fn run_with_vm_manager(
 
     // 8. Create symlink
     let paths = BenchPaths::new(&config.root, bench_name);
-    std::fs::create_dir_all(&config.mount_dir).map_err(|e| BenchError::Io {
-        context: format!("creating mount directory {}", config.mount_dir.display()),
-        source: e,
-    })?;
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&config.mount_dir)
+            .map_err(|e| BenchError::Io {
+                context: format!("creating mount directory {}", config.mount_dir.display()),
+                source: e,
+            })?;
+    }
     let link_path = config.mount_dir.join(vm_name);
     crate::fs::atomic_symlink(&paths.data_dir, &link_path)?;
 
@@ -122,12 +129,12 @@ pub fn run_with_vm_manager(
     if let Err(e) = vm_mgr.start(vm_name) {
         // Cleanup: remove symlink
         let _ = std::fs::remove_file(&link_path);
-        crate::intent::clear_intent(&config.root)?;
+        crate::intent::clear_intent(&intent_path)?;
         return Err(e);
     }
 
     // 11. Clear intent
-    crate::intent::clear_intent(&config.root)?;
+    crate::intent::clear_intent(&intent_path)?;
 
     tracing::info!(bench = bench_name, vm = vm_name, "VM attached to bench");
 

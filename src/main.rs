@@ -31,26 +31,28 @@ fn main() {
         std::process::exit(EXIT_ERROR);
     }
 
-    // Check for stale intent log and recover
-    match intent::check_stale_intent(&config.root) {
-        Ok(Some(stale_intent)) => {
-            tracing::warn!("Found stale intent log from crashed operation, recovering...");
-            if let Err(e) = intent::recover(&config.root, &config, &stale_intent) {
-                tracing::error!(error = %e, "Failed to recover from stale intent");
+    // Check for stale intent logs and recover
+    match intent::check_stale_intents(&config.root) {
+        Ok(stale) => {
+            for (path, intent_log) in &stale {
+                tracing::warn!(
+                    path = %path.display(),
+                    "Found stale intent log from crashed operation, recovering..."
+                );
+                if let Err(e) = intent::recover(&config.root, &config, path, intent_log) {
+                    tracing::error!(error = %e, "Failed to recover from stale intent");
+                }
             }
         }
-        Ok(None) => {}
         Err(e) => {
-            tracing::warn!(error = %e, "Failed to check stale intent log");
+            tracing::warn!(error = %e, "Failed to check stale intent logs");
         }
     }
 
-    // Register Ctrl-C handler
-    let config_clone = config.clone();
+    // Register Ctrl-C handler — only set a flag and exit.
+    // Stale intent recovery already runs at startup, so it is sufficient
+    // for recovery without doing file I/O from signal context.
     if let Err(e) = ctrlc::set_handler(move || {
-        if let Ok(Some(stale_intent)) = intent::check_stale_intent(&config_clone.root) {
-            let _ = intent::recover(&config_clone.root, &config_clone, &stale_intent);
-        }
         std::process::exit(130); // 128 + SIGINT
     }) {
         tracing::warn!(error = %e, "Failed to set Ctrl-C handler");
@@ -124,7 +126,7 @@ fn main() {
             repo,
             branch,
         } => commands::sync::run(&config, &name, repo.as_deref(), &branch, &cli.format),
-        Command::Doctor {} => commands::doctor::run(&config, &cli.format),
+        Command::Doctor { fix } => commands::doctor::run(&config, fix, &cli.format),
         Command::Completions { shell } => commands::completions::run(shell),
     };
 

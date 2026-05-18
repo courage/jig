@@ -14,6 +14,7 @@ struct StatusOutput {
     last_merged: Option<String>,
     vm: Option<String>,
     vm_stale: bool,
+    vm_failed: bool,
     repos: Vec<RepoStatus>,
     disk_usage: Option<String>,
 }
@@ -41,6 +42,9 @@ impl CommandOutput for StatusOutput {
         }
 
         match &self.vm {
+            Some(vm) if self.vm_failed => {
+                println!("  VM: {vm} (FAILED — unit in failed state)");
+            }
             Some(vm) if self.vm_stale => {
                 println!("  VM: {vm} (STALE — unit not active)");
             }
@@ -75,6 +79,7 @@ impl CommandOutput for StatusOutput {
             "last_merged": self.last_merged,
             "vm": self.vm,
             "vm_stale": self.vm_stale,
+            "vm_failed": self.vm_failed,
             "repos": self.repos.iter().map(|r| serde_json::json!({
                 "name": r.name,
                 "source": r.source,
@@ -92,14 +97,15 @@ pub fn run(config: &Config, name: &str, format: &OutputFormat) -> Result<(), Ben
 
     // Check VM attachment
     let vm = helpers::find_vm_for_bench(config, name)?;
-    let vm_stale = if let Some(ref vm_name) = vm {
-        // Check if the systemd unit is actually running
-        match crate::exec::systemctl::is_active(vm_name) {
-            Ok(active) => !active,
-            Err(_) => true, // can't check, assume stale
+    let (vm_stale, vm_failed) = if let Some(ref vm_name) = vm {
+        match crate::exec::systemctl::vm_state(vm_name) {
+            Ok(crate::exec::VmState::Active) => (false, false),
+            Ok(crate::exec::VmState::Failed) => (false, true),
+            Ok(crate::exec::VmState::Inactive) => (true, false),
+            Err(_) => (true, false), // can't check, assume stale
         }
     } else {
-        false
+        (false, false)
     };
 
     // Build repo status
@@ -139,6 +145,7 @@ pub fn run(config: &Config, name: &str, format: &OutputFormat) -> Result<(), Ben
             .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string()),
         vm,
         vm_stale,
+        vm_failed,
         repos,
         disk_usage,
     };

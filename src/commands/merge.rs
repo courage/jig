@@ -128,7 +128,7 @@ pub fn run(
 }
 
 fn do_merge(
-    source_path: &PathBuf,
+    source_path: &std::path::Path,
     temp_remote: &str,
     branch: &str,
     dry_run: bool,
@@ -163,7 +163,7 @@ fn do_merge(
                 "rebase",
                 "--onto",
                 branch,
-                &format!("{branch}"),
+                branch,
                 "FETCH_HEAD",
             ],
             Some(source_path),

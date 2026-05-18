@@ -30,12 +30,12 @@ pub fn run(
     force: bool,
     format: &OutputFormat,
 ) -> Result<(), BenchError> {
-    // 1. Validate bench exists
-    let _meta = helpers::read_meta(&config.root, name)?;
-
-    // 2. Acquire exclusive lock
+    // 1. Acquire exclusive lock first (avoid TOCTOU: read-then-lock race)
     let lock_path = lock::bench_lock_path(&config.root, name);
     let _lock = FileLock::try_acquire(&lock_path)?;
+
+    // 2. Validate bench exists (under lock)
+    let _meta = helpers::read_meta(&config.root, name)?;
 
     // 3. Check no VM attached
     if let Some(vm) = helpers::find_vm_for_bench(config, name)? {
@@ -69,7 +69,7 @@ pub fn run(
     }
 
     // 5. Write intent
-    crate::intent::write_intent(
+    let intent_path = crate::intent::write_intent(
         &config.root,
         &crate::intent::IntentLog {
             operation: crate::intent::Operation::Destroy {
@@ -98,7 +98,7 @@ pub fn run(
     // Clean up lock file
     let _ = std::fs::remove_file(&lock_path);
 
-    crate::intent::clear_intent(&config.root)?;
+    crate::intent::clear_intent(&intent_path)?;
     tracing::info!(bench = name, "bench destroyed");
 
     let output = DestroyOutput {

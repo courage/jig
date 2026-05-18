@@ -2,11 +2,9 @@ use crate::config::Config;
 use crate::error::BenchError;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::fs::File;
-use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-const INTENT_FILE: &str = ".intent";
+const INTENT_PREFIX: &str = ".intent.";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct IntentLog {
@@ -47,62 +45,88 @@ pub enum DetachPhase {
     VmStopped,
 }
 
-pub fn write_intent(root: &Path, intent: &IntentLog) -> Result<(), BenchError> {
-    let path = root.join(INTENT_FILE);
+/// Write a per-operation intent file. Returns the path so callers can pass it
+/// to `clear_intent` on success.
+pub fn write_intent(root: &Path, intent: &IntentLog) -> Result<PathBuf, BenchError> {
+    let filename = intent_filename(&intent.operation, intent.pid);
+    let path = root.join(&filename);
     let content = toml::to_string(intent).map_err(|e| BenchError::TomlSerialize {
         context: "serializing intent log".to_string(),
         source: e,
     })?;
-    let mut file = File::create(&path).map_err(|e| BenchError::Io {
-        context: format!("creating intent log {}", path.display()),
-        source: e,
-    })?;
-    file.write_all(content.as_bytes())
-        .map_err(|e| BenchError::Io {
-            context: "writing intent log".to_string(),
-            source: e,
-        })?;
-    file.sync_all().map_err(|e| BenchError::Io {
-        context: "syncing intent log".to_string(),
-        source: e,
-    })?;
-    Ok(())
+    crate::fs::atomic_write_file(&path, content.as_bytes())?;
+    Ok(path)
 }
 
-pub fn clear_intent(root: &Path) -> Result<(), BenchError> {
-    let path = root.join(INTENT_FILE);
-    match std::fs::remove_file(&path) {
+/// Remove a specific intent file after a successful operation.
+pub fn clear_intent(path: &Path) -> Result<(), BenchError> {
+    match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(BenchError::Io {
-            context: "clearing intent log".to_string(),
+            context: format!("clearing intent log {}", path.display()),
             source: e,
         }),
     }
 }
 
-/// Check for stale intent on startup. Called from main before dispatch.
-pub fn check_stale_intent(root: &Path) -> Result<Option<IntentLog>, BenchError> {
-    let path = root.join(INTENT_FILE);
-    if !path.exists() {
-        return Ok(None);
+/// Scan for stale intent files on startup. Returns all intent files whose
+/// owning PID is no longer alive.
+pub fn check_stale_intents(root: &Path) -> Result<Vec<(PathBuf, IntentLog)>, BenchError> {
+    let mut stale = Vec::new();
+    let entries = match std::fs::read_dir(root) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(stale),
+        Err(e) => {
+            return Err(BenchError::Io {
+                context: format!("reading directory {}", root.display()),
+                source: e,
+            })
+        }
+    };
+
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let name = entry.file_name();
+        let name_str = match name.to_str() {
+            Some(s) => s,
+            None => continue,
+        };
+        if !name_str.starts_with(INTENT_PREFIX) {
+            continue;
+        }
+        let path = entry.path();
+        let content = match std::fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+        let intent: IntentLog = match toml::from_str(&content) {
+            Ok(i) => i,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "corrupt intent file");
+                continue;
+            }
+        };
+        // Treat as stale if PID is dead, OR if intent is >24h old
+        // (guards against PID reuse on long-running systems)
+        let age_hours = (Utc::now() - intent.started).num_hours();
+        if !process_alive(intent.pid) || age_hours >= 24 {
+            stale.push((path, intent));
+        }
     }
-    let content = std::fs::read_to_string(&path).map_err(|e| BenchError::Io {
-        context: "reading intent log".to_string(),
-        source: e,
-    })?;
-    let intent: IntentLog = toml::from_str(&content).map_err(|e| BenchError::TomlParse {
-        context: "parsing intent log".to_string(),
-        source: e,
-    })?;
-    if process_alive(intent.pid) {
-        return Ok(None); // operation still in progress
-    }
-    Ok(Some(intent))
+    Ok(stale)
 }
 
-/// Recover from a stale intent.
-pub fn recover(root: &Path, config: &Config, intent: &IntentLog) -> Result<(), BenchError> {
+/// Recover from a stale intent, then remove the intent file.
+pub fn recover(
+    root: &Path,
+    config: &Config,
+    intent_path: &Path,
+    intent: &IntentLog,
+) -> Result<(), BenchError> {
     match &intent.operation {
         Operation::Attach {
             bench,
@@ -158,14 +182,28 @@ pub fn recover(root: &Path, config: &Config, intent: &IntentLog) -> Result<(), B
             tracing::warn!(bench, "Recovered from interrupted destroy: finished cleanup");
         }
     }
-    clear_intent(root)?;
+    clear_intent(intent_path)?;
     Ok(())
 }
 
+fn intent_filename(op: &Operation, pid: u32) -> String {
+    let tag = match op {
+        Operation::Attach { bench, vm, .. } => format!("attach-{bench}-{vm}"),
+        Operation::Detach { bench, vm, .. } => format!("detach-{bench}-{vm}"),
+        Operation::Create { bench } => format!("create-{bench}"),
+        Operation::Destroy { bench } => format!("destroy-{bench}"),
+    };
+    format!("{INTENT_PREFIX}{tag}.{pid}")
+}
+
 fn process_alive(pid: u32) -> bool {
+    let raw = match i32::try_from(pid) {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
     // signal 0 checks if process exists without sending a signal
     nix::sys::signal::kill(
-        nix::unistd::Pid::from_raw(pid as i32),
+        nix::unistd::Pid::from_raw(raw),
         None, // signal 0
     )
     .is_ok()
@@ -189,17 +227,17 @@ mod tests {
             pid: std::process::id(),
         };
 
-        write_intent(dir.path(), &intent).unwrap();
+        let path = write_intent(dir.path(), &intent).unwrap();
 
-        // Should find it (but pid is alive, so returns None)
-        let found = check_stale_intent(dir.path()).unwrap();
-        assert!(found.is_none()); // our own PID is alive
+        // Should find it (but pid is alive, so returns empty)
+        let found = check_stale_intents(dir.path()).unwrap();
+        assert!(found.is_empty()); // our own PID is alive
 
-        clear_intent(dir.path()).unwrap();
+        clear_intent(&path).unwrap();
 
         // Should find nothing after clear
-        let found = check_stale_intent(dir.path()).unwrap();
-        assert!(found.is_none());
+        let found = check_stale_intents(dir.path()).unwrap();
+        assert!(found.is_empty());
     }
 
     #[test]
@@ -215,14 +253,41 @@ mod tests {
 
         write_intent(dir.path(), &intent).unwrap();
 
-        let found = check_stale_intent(dir.path()).unwrap();
-        assert!(found.is_some());
+        let found = check_stale_intents(dir.path()).unwrap();
+        assert_eq!(found.len(), 1);
     }
 
     #[test]
     fn test_clear_nonexistent() {
         let dir = TempDir::new().unwrap();
+        let fake_path = dir.path().join(".intent.create-foo.12345");
         // Should not error when intent file doesn't exist
-        clear_intent(dir.path()).unwrap();
+        clear_intent(&fake_path).unwrap();
+    }
+
+    #[test]
+    fn test_multiple_intents() {
+        let dir = TempDir::new().unwrap();
+
+        let intent1 = IntentLog {
+            operation: Operation::Create {
+                bench: "bench-a".to_string(),
+            },
+            started: Utc::now(),
+            pid: 999999998,
+        };
+        let intent2 = IntentLog {
+            operation: Operation::Destroy {
+                bench: "bench-b".to_string(),
+            },
+            started: Utc::now(),
+            pid: 999999999,
+        };
+
+        write_intent(dir.path(), &intent1).unwrap();
+        write_intent(dir.path(), &intent2).unwrap();
+
+        let found = check_stale_intents(dir.path()).unwrap();
+        assert_eq!(found.len(), 2);
     }
 }

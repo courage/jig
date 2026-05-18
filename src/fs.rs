@@ -7,10 +7,62 @@ pub enum CopyResult {
     FullCopy,
 }
 
+/// Atomically write a file: write to a temp file in the same directory,
+/// fsync, then rename over the target. Guarantees all-or-nothing semantics.
+pub fn atomic_write_file(path: &Path, contents: &[u8]) -> Result<(), BenchError> {
+    use std::io::Write;
+
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let temp_name = format!(".{}.{}.tmp", filename, std::process::id());
+    let temp_path = dir.join(&temp_name);
+
+    // Remove stale temp if exists
+    let _ = std::fs::remove_file(&temp_path);
+
+    let mut file = std::fs::File::create(&temp_path).map_err(|e| BenchError::Io {
+        context: format!("creating temp file {}", temp_path.display()),
+        source: e,
+    })?;
+    file.write_all(contents).map_err(|e| {
+        let _ = std::fs::remove_file(&temp_path);
+        BenchError::Io {
+            context: format!("writing temp file {}", temp_path.display()),
+            source: e,
+        }
+    })?;
+    file.sync_all().map_err(|e| {
+        let _ = std::fs::remove_file(&temp_path);
+        BenchError::Io {
+            context: format!("syncing temp file {}", temp_path.display()),
+            source: e,
+        }
+    })?;
+    drop(file);
+
+    std::fs::rename(&temp_path, path).map_err(|e| {
+        let _ = std::fs::remove_file(&temp_path);
+        BenchError::Io {
+            context: format!("renaming {} to {}", temp_path.display(), path.display()),
+            source: e,
+        }
+    })?;
+    Ok(())
+}
+
 /// Atomic symlink replacement: create symlink at temp path, rename over target.
 /// This avoids a window where the target path is absent.
 pub fn atomic_symlink(target: &Path, link_path: &Path) -> Result<(), BenchError> {
-    let temp = link_path.with_extension(".tmp");
+    let dir = link_path.parent().unwrap_or(Path::new("."));
+    let filename = link_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("link");
+    let temp_name = format!(".{}.{}.tmp", filename, std::process::id());
+    let temp = dir.join(&temp_name);
     // Remove stale temp if exists
     let _ = std::fs::remove_file(&temp);
     std::os::unix::fs::symlink(target, &temp).map_err(|e| BenchError::Io {
@@ -46,6 +98,9 @@ pub fn reflink_copy(src: &Path, dst: &Path) -> Result<CopyResult, BenchError> {
         return Ok(CopyResult::Reflinked);
     }
 
+    // Clean up partial destination from failed reflink=always attempt
+    let _ = std::fs::remove_dir_all(dst);
+
     // Fall back to --reflink=auto (full copy on non-btrfs)
     let auto_result = std::process::Command::new("cp")
         .args(["--reflink=auto", "-a"])
@@ -68,8 +123,8 @@ pub fn reflink_copy(src: &Path, dst: &Path) -> Result<CopyResult, BenchError> {
     }
 
     let stderr = String::from_utf8_lossy(&auto_result.stderr);
-    Err(BenchError::Command {
-        context: format!("copying {} to {}", src.display(), dst.display()),
+    Err(BenchError::CopyFailed {
+        context: format!("{} to {}", src.display(), dst.display()),
         detail: stderr.trim().to_string(),
     })
 }
@@ -81,6 +136,7 @@ pub struct RollbackGuard {
 }
 
 impl RollbackGuard {
+    #[must_use = "guard is disarmed only by calling .disarm()"]
     pub fn new(path: PathBuf) -> Self {
         RollbackGuard { path, armed: true }
     }
@@ -133,6 +189,38 @@ pub fn clear_directory(dir: &Path) -> Result<(), BenchError> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn test_atomic_write_file() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("test.toml");
+
+        atomic_write_file(&path, b"[bench]\nname = \"foo\"\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[bench]\nname = \"foo\"\n"
+        );
+
+        // Overwrite atomically
+        atomic_write_file(&path, b"[bench]\nname = \"bar\"\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[bench]\nname = \"bar\"\n"
+        );
+
+        // No stale temp files should remain
+        let temps: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .map(|n| n.ends_with(".tmp"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert!(temps.is_empty(), "stale temp files found: {temps:?}");
+    }
 
     #[test]
     fn test_atomic_symlink() {

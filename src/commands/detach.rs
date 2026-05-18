@@ -6,6 +6,7 @@ use crate::error::BenchError;
 use crate::exec::VmManager;
 use crate::intent::{DetachPhase, IntentLog, Operation};
 use crate::lock::{self, FileLock};
+use crate::types::BenchPaths;
 use chrono::Utc;
 
 struct DetachOutput {
@@ -70,7 +71,7 @@ pub fn run_with_vm_manager(
     let _bench_lock = FileLock::try_acquire(&bench_lock_path)?;
 
     // 5. Write intent log
-    crate::intent::write_intent(
+    let intent_path = crate::intent::write_intent(
         &config.root,
         &IntentLog {
             operation: Operation::Detach {
@@ -86,17 +87,42 @@ pub fn run_with_vm_manager(
     // 6. Stop VM
     vm_mgr.stop(&vm_name)?;
 
-    // 7. Remove symlink
+    // 7. Remove symlink (validate target matches expected bench data dir first)
     let link_path = config.mount_dir.join(&vm_name);
     if link_path.is_symlink() {
-        std::fs::remove_file(&link_path).map_err(|e| BenchError::Io {
-            context: format!("removing symlink {}", link_path.display()),
-            source: e,
-        })?;
+        let expected_target = BenchPaths::new(&config.root, bench_name).data_dir;
+        match std::fs::read_link(&link_path) {
+            Ok(actual_target) if actual_target == expected_target => {
+                std::fs::remove_file(&link_path).map_err(|e| BenchError::Io {
+                    context: format!("removing symlink {}", link_path.display()),
+                    source: e,
+                })?;
+            }
+            Ok(actual_target) => {
+                tracing::warn!(
+                    link = %link_path.display(),
+                    expected = %expected_target.display(),
+                    actual = %actual_target.display(),
+                    "symlink target mismatch, removing anyway"
+                );
+                std::fs::remove_file(&link_path).map_err(|e| BenchError::Io {
+                    context: format!("removing symlink {}", link_path.display()),
+                    source: e,
+                })?;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    link = %link_path.display(),
+                    error = %e,
+                    "cannot read symlink target, removing anyway"
+                );
+                let _ = std::fs::remove_file(&link_path);
+            }
+        }
     }
 
     // 8. Clear intent
-    crate::intent::clear_intent(&config.root)?;
+    crate::intent::clear_intent(&intent_path)?;
 
     tracing::info!(bench = bench_name, vm = %vm_name, "VM detached from bench");
 

@@ -25,7 +25,15 @@ impl CommandOutput for ShelveOutput {
 }
 
 pub fn run(config: &Config, name: &str, format: &OutputFormat) -> Result<(), BenchError> {
-    // 1. Acquire exclusive lock
+    // 1. Acquire global lock (reads mount_dir symlinks), then per-bench lock.
+    //    Order: global → per-bench, matching attach/detach to prevent deadlocks.
+    let global_lock_path = lock::global_lock_path(&config.root);
+    std::fs::create_dir_all(&config.root).map_err(|e| BenchError::Io {
+        context: "creating root directory".to_string(),
+        source: e,
+    })?;
+    let _global_lock = FileLock::try_acquire(&global_lock_path)?;
+
     let lock_path = lock::bench_lock_path(&config.root, name);
     std::fs::create_dir_all(lock_path.parent().unwrap()).map_err(|e| BenchError::Io {
         context: "creating meta directory".to_string(),
