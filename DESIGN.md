@@ -694,3 +694,104 @@ and composition with other tools from day one.
   reports per-bench disk usage. Shelved benches persist until explicitly
   destroyed with `bench destroy`. The user is responsible for deciding when
   to destroy old benches.
+
+## Design alternative considered: three-tool split
+
+A proposal was evaluated to split the monolithic `bench` CLI into three
+independent tools along data-flow boundaries:
+
+1. **bench** (lifecycle): create, fork, destroy, shelve, activate, merge, sync
+2. **bench-index** (content inspector): list, status — strictly read-only
+3. **vm-attach** (VM binding): bind, unbind — manages symlinks and systemd
+
+The motivation was to separate concerns with different failure modes, different
+operational cadences, and different dependencies. The tools would interact
+through a shared filesystem contract (the directory layout and metadata format)
+with explicit ownership rules: bench writes metadata, bench-index only reads,
+vm-attach owns symlinks.
+
+The full proposal and reviewer commentary are in `3-tools/`.
+
+### Why it was rejected
+
+The proposal was reviewed by all six original reviewers. Five of six recommended
+against the three-binary split; one (Frazelle) supported it primarily for
+privilege separation but acknowledged the coordination costs. The core issues:
+
+**The split redistributes complexity rather than reducing it.** The total
+command count goes from 10 to 11. The user must now learn three tool names
+instead of one, and common workflows require context-switching between
+binaries. The "merge and move on" workflow touches two binaries; checking
+progress requires a different binary than creating a bench. The conceptual
+overhead of the split itself is a new thing to learn.
+
+**bench-index does not earn its existence.** Two read-only commands (list,
+status) do not justify a separate binary. The four stated benefits (no lock
+contention, independent evolution, different deployment profile, safety through
+read-only guarantees) are all achievable through internal module discipline
+without binary separation. Lock contention is a non-issue because read-only
+commands already do not acquire locks. Independent evolution and daemon mode
+are speculative future features. The "cannot write, cannot corrupt" property
+is a code organization concern, not a process boundary concern.
+
+**The split creates a new command to solve a problem it introduced.** In the
+monolith, `bench attach` implicitly activates a shelved bench — one command,
+one intent. With the split, vm-attach cannot write metadata, so the user must
+run `bench activate` then `vm-attach bind` — two commands across two binaries
+for the same intent. The alternative (vm-attach shells out to bench) would
+reintroduce the coupling the split was supposed to eliminate.
+
+**Cross-tool locking has a real race condition.** The per-bench lock (held by
+bench during lifecycle operations) and the global lock (held by vm-attach
+during bind/unbind) do not coordinate. This allows `bench shelve` and
+`vm-attach bind` to interleave: vm-attach reads metadata showing
+`state = "active"` before bench writes `state = "shelved"`, resulting in a
+VM attached to a shelved bench — a state the design says should not exist.
+The "lock scopes never overlap, making deadlocks impossible" property is
+precisely the problem: deadlocks are impossible but so is mutual exclusion
+across the two scopes. A monolith can acquire both locks in a defined order.
+
+**Observability fragments across three binaries.** Structured logging (already
+an unresolved item from earlier reviews) becomes harder with three tools
+producing three separate log streams. Reconstructing "what happened to this
+bench between midnight and 6 AM" requires consulting multiple logs from
+multiple tools and correlating by timestamp.
+
+**Schema versioning becomes a compatibility matrix.** Three independently
+deployable tools reading the same metadata format means bench v1.2 with
+bench-index v1.1 and vm-attach v1.0 is a valid deployment. The `schema = 1`
+versioning in the TOML helps but does not cover the directory layout or
+symlink semantics, which are also part of the shared contract.
+
+### What was preserved from the proposal
+
+The architectural analysis in the three-tool proposal identified real
+boundaries in the system that are worth maintaining as internal structure:
+
+- **Ownership rules.** The ownership table (bench writes metadata, symlinks
+  are the single source of truth for VM attachment, read-only operations do
+  not acquire locks) is correct and should be enforced through module
+  boundaries and code review within the single binary.
+
+- **Data-flow boundaries.** The observation that lifecycle operations write
+  state, inspection operations read state, and VM operations manage the
+  symlink bridge is an accurate description of the information flow. These
+  map to internal modules (lifecycle, index, vm) with clear responsibilities.
+
+- **Privilege separation as a future option.** If VM management requires
+  elevated privileges (systemctl access, write access to
+  `/var/lib/bench-mounts/`), the vm module can be extracted into an internal
+  helper binary that the main bench tool invokes — similar to how git uses
+  internal binaries like `git-upload-pack` that users do not invoke directly.
+  The user-facing interface remains `bench attach` and `bench detach`.
+
+- **"What each module does NOT do" documentation.** Documenting negative
+  space (what a component will not do) prevents scope creep within each
+  module.
+
+- **Explicit activation over implicit.** While not splitting the binary,
+  the discussion confirmed that making state transitions visible is valuable.
+  The current design preserves implicit activation on attach (one command for
+  "give me a VM on this bench") because it is the better UX within a single
+  tool, but the principle of visible state transitions informs error messages
+  and logging.
