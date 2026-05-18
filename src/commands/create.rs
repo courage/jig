@@ -147,7 +147,7 @@ pub fn run(
                 });
             }
             tracing::info!(repo = %repo.name, source = %repo.source, "cloning local repo");
-            crate::exec::git::clone_local(&source_path, &dest)?;
+            crate::exec::git::clone_from_local(&source_path, &dest)?;
         }
 
         // 7. Post-clone setup
