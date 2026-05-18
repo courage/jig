@@ -259,3 +259,165 @@ pub fn run(config: &Config, fix: bool, format: &OutputFormat) -> Result<(), Benc
     output.print(format);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::OutputFormat;
+    use crate::commands::helpers;
+    use crate::types::{BenchInfo, BenchMeta, BenchPaths, BenchState, RepoSpec, CURRENT_SCHEMA};
+    use chrono::Utc;
+    use tempfile::TempDir;
+
+    fn setup_bench(root: &std::path::Path, name: &str) {
+        let paths = BenchPaths::new(root, name);
+        paths.create_dirs().unwrap();
+        let meta = BenchMeta {
+            schema: CURRENT_SCHEMA,
+            bench: BenchInfo {
+                name: name.to_string(),
+                description: None,
+                state: BenchState::Active,
+                created: Utc::now(),
+                last_active: Some(Utc::now()),
+                last_merged: None,
+            },
+            repos: vec![RepoSpec {
+                name: "repo".to_string(),
+                source: "/tmp/repo".to_string(),
+                writable: true,
+            }],
+        };
+        helpers::write_meta(root, name, &meta).unwrap();
+    }
+
+    #[test]
+    fn test_doctor_healthy_state() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(root.join("meta")).unwrap();
+        std::fs::create_dir_all(root.join("data")).unwrap();
+
+        let config = Config {
+            root: root.clone(),
+            mount_dir: mount.clone(),
+        };
+
+        setup_bench(&root, "healthy");
+
+        // Doctor should report no issues
+        run(&config, false, &OutputFormat::Human).unwrap();
+    }
+
+    #[test]
+    fn test_doctor_detects_orphaned_data() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(root.join("meta")).unwrap();
+        std::fs::create_dir_all(root.join("data/orphan")).unwrap();
+
+        let config = Config {
+            root: root.clone(),
+            mount_dir: mount.clone(),
+        };
+
+        // We can't easily capture output from run(), but we can test the
+        // fix behavior by checking filesystem state after doctor --fix
+        run(&config, true, &OutputFormat::Human).unwrap();
+        assert!(!root.join("data/orphan").exists());
+        assert!(root.join(".trash/orphan").exists());
+    }
+
+    #[test]
+    fn test_doctor_detects_orphaned_meta() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(root.join("meta")).unwrap();
+        std::fs::create_dir_all(root.join("data")).unwrap();
+
+        // Write valid meta without corresponding data dir
+        let meta = BenchMeta {
+            schema: CURRENT_SCHEMA,
+            bench: BenchInfo {
+                name: "ghost".to_string(),
+                description: None,
+                state: BenchState::Active,
+                created: Utc::now(),
+                last_active: None,
+                last_merged: None,
+            },
+            repos: vec![],
+        };
+        let content = toml::to_string(&meta).unwrap();
+        std::fs::write(root.join("meta/ghost.toml"), &content).unwrap();
+
+        let config = Config {
+            root: root.clone(),
+            mount_dir: mount.clone(),
+        };
+
+        // Fix should remove orphaned meta
+        run(&config, true, &OutputFormat::Human).unwrap();
+        assert!(!root.join("meta/ghost.toml").exists());
+    }
+
+    #[test]
+    fn test_doctor_detects_broken_symlink() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(root.join("meta")).unwrap();
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir_all(&mount).unwrap();
+
+        // Create a broken symlink
+        std::os::unix::fs::symlink(
+            root.join("data/nonexistent"),
+            mount.join("vm-broken"),
+        )
+        .unwrap();
+
+        let config = Config {
+            root: root.clone(),
+            mount_dir: mount.clone(),
+        };
+
+        // Fix should remove broken symlink
+        run(&config, true, &OutputFormat::Human).unwrap();
+        assert!(!mount.join("vm-broken").exists());
+    }
+
+    #[test]
+    fn test_doctor_detects_stale_intent() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(root.join("meta")).unwrap();
+        std::fs::create_dir_all(root.join("data")).unwrap();
+
+        // Write a stale intent with a dead PID
+        let intent = crate::intent::IntentLog {
+            operation: crate::intent::Operation::Create {
+                bench: "crashed".to_string(),
+            },
+            started: Utc::now(),
+            pid: 999999999,
+        };
+        crate::intent::write_intent(&root, &intent).unwrap();
+
+        let config = Config {
+            root: root.clone(),
+            mount_dir: mount.clone(),
+        };
+
+        // Fix should recover the stale intent
+        run(&config, true, &OutputFormat::Human).unwrap();
+
+        // Intent should be cleaned up
+        let stale = crate::intent::check_stale_intents(&root).unwrap();
+        assert!(stale.is_empty());
+    }
+}

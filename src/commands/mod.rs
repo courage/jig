@@ -206,4 +206,271 @@ pub mod helpers {
             }
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::types::{BenchInfo, BenchMeta, BenchState, RepoSpec, CURRENT_SCHEMA};
+        use chrono::Utc;
+        use tempfile::TempDir;
+
+        fn make_meta(name: &str, repos: Vec<RepoSpec>) -> BenchMeta {
+            BenchMeta {
+                schema: CURRENT_SCHEMA,
+                bench: BenchInfo {
+                    name: name.to_string(),
+                    description: None,
+                    state: BenchState::Active,
+                    created: Utc::now(),
+                    last_active: Some(Utc::now()),
+                    last_merged: None,
+                },
+                repos,
+            }
+        }
+
+        #[test]
+        fn test_write_read_meta_roundtrip() {
+            let dir = TempDir::new().unwrap();
+            let root = dir.path();
+            std::fs::create_dir_all(root.join("meta")).unwrap();
+
+            let meta = make_meta(
+                "roundtrip",
+                vec![RepoSpec {
+                    name: "my-repo".to_string(),
+                    source: "/tmp/repo".to_string(),
+                    writable: true,
+                }],
+            );
+
+            write_meta(root, "roundtrip", &meta).unwrap();
+            let loaded = read_meta(root, "roundtrip").unwrap();
+
+            assert_eq!(loaded.bench.name, "roundtrip");
+            assert_eq!(loaded.bench.state, BenchState::Active);
+            assert_eq!(loaded.repos.len(), 1);
+            assert_eq!(loaded.repos[0].name, "my-repo");
+            assert!(loaded.repos[0].writable);
+        }
+
+        #[test]
+        fn test_read_meta_not_found() {
+            let dir = TempDir::new().unwrap();
+            let result = read_meta(dir.path(), "nonexistent");
+            match result {
+                Err(BenchError::BenchNotFound { name, .. }) => {
+                    assert_eq!(name, "nonexistent");
+                }
+                other => panic!("expected BenchNotFound, got {:?}", other),
+            }
+        }
+
+        #[test]
+        fn test_read_meta_unsupported_schema() {
+            let dir = TempDir::new().unwrap();
+            let root = dir.path();
+            std::fs::create_dir_all(root.join("meta")).unwrap();
+
+            let mut meta = make_meta("future", vec![]);
+            meta.schema = CURRENT_SCHEMA + 1;
+            // Write directly to bypass write_meta's schema check
+            let content = toml::to_string(&meta).unwrap();
+            std::fs::write(root.join("meta/future.toml"), &content).unwrap();
+
+            match read_meta(root, "future") {
+                Err(BenchError::UnsupportedSchema {
+                    name,
+                    found,
+                    supported,
+                }) => {
+                    assert_eq!(name, "future");
+                    assert_eq!(found, CURRENT_SCHEMA + 1);
+                    assert_eq!(supported, CURRENT_SCHEMA);
+                }
+                other => panic!("expected UnsupportedSchema, got {:?}", other),
+            }
+        }
+
+        #[test]
+        fn test_list_bench_names_empty() {
+            let dir = TempDir::new().unwrap();
+            let names = list_bench_names(dir.path()).unwrap();
+            assert!(names.is_empty());
+        }
+
+        #[test]
+        fn test_list_bench_names_sorted() {
+            let dir = TempDir::new().unwrap();
+            let root = dir.path();
+
+            for name in &["charlie", "alpha", "bravo"] {
+                let meta = make_meta(name, vec![]);
+                write_meta(root, name, &meta).unwrap();
+            }
+
+            let names = list_bench_names(root).unwrap();
+            assert_eq!(names, vec!["alpha", "bravo", "charlie"]);
+        }
+
+        #[test]
+        fn test_scan_vm_attachments() {
+            let dir = TempDir::new().unwrap();
+            let root = dir.path();
+            let mount = dir.path().join("mount");
+            std::fs::create_dir_all(&mount).unwrap();
+
+            let config = Config {
+                root: root.to_owned(),
+                mount_dir: mount.clone(),
+            };
+
+            // Create a symlink: mount/vm-1 -> data/bench-a
+            let data_dir = root.join("data/bench-a");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            std::os::unix::fs::symlink(&data_dir, mount.join("vm-1")).unwrap();
+
+            let map = scan_vm_attachments(&config).unwrap();
+            assert_eq!(map.get("bench-a"), Some(&"vm-1".to_string()));
+        }
+
+        #[test]
+        fn test_find_vm_for_bench() {
+            let dir = TempDir::new().unwrap();
+            let root = dir.path();
+            let mount = dir.path().join("mount");
+            std::fs::create_dir_all(&mount).unwrap();
+
+            let config = Config {
+                root: root.to_owned(),
+                mount_dir: mount.clone(),
+            };
+
+            // No attachments
+            assert_eq!(find_vm_for_bench(&config, "bench-a").unwrap(), None);
+
+            // Add attachment
+            let data_dir = root.join("data/bench-a");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            std::os::unix::fs::symlink(&data_dir, mount.join("vm-1")).unwrap();
+
+            assert_eq!(
+                find_vm_for_bench(&config, "bench-a").unwrap(),
+                Some("vm-1".to_string())
+            );
+        }
+
+        #[test]
+        fn test_find_bench_for_vm() {
+            let dir = TempDir::new().unwrap();
+            let root = dir.path();
+            let mount = dir.path().join("mount");
+            std::fs::create_dir_all(&mount).unwrap();
+
+            let config = Config {
+                root: root.to_owned(),
+                mount_dir: mount.clone(),
+            };
+
+            // No attachment
+            assert_eq!(find_bench_for_vm(&config, "vm-1").unwrap(), None);
+
+            // Add attachment
+            let data_dir = root.join("data/bench-a");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            std::os::unix::fs::symlink(&data_dir, mount.join("vm-1")).unwrap();
+
+            assert_eq!(
+                find_bench_for_vm(&config, "vm-1").unwrap(),
+                Some("bench-a".to_string())
+            );
+        }
+
+        #[test]
+        fn test_resolve_writable_repo_auto_select() {
+            let meta = make_meta(
+                "test",
+                vec![
+                    RepoSpec {
+                        name: "main".to_string(),
+                        source: "/tmp/main".to_string(),
+                        writable: true,
+                    },
+                    RepoSpec {
+                        name: "deps".to_string(),
+                        source: "/tmp/deps".to_string(),
+                        writable: false,
+                    },
+                ],
+            );
+
+            let repo = resolve_writable_repo(&meta, None, "sync").unwrap();
+            assert_eq!(repo.name, "main");
+        }
+
+        #[test]
+        fn test_resolve_writable_repo_ambiguous() {
+            let meta = make_meta(
+                "test",
+                vec![
+                    RepoSpec {
+                        name: "a".to_string(),
+                        source: "/tmp/a".to_string(),
+                        writable: true,
+                    },
+                    RepoSpec {
+                        name: "b".to_string(),
+                        source: "/tmp/b".to_string(),
+                        writable: true,
+                    },
+                ],
+            );
+
+            match resolve_writable_repo(&meta, None, "sync") {
+                Err(BenchError::AmbiguousRepo { .. }) => {}
+                other => panic!("expected AmbiguousRepo, got {:?}", other),
+            }
+        }
+
+        #[test]
+        fn test_resolve_writable_repo_none() {
+            let meta = make_meta(
+                "test",
+                vec![RepoSpec {
+                    name: "ro".to_string(),
+                    source: "/tmp/ro".to_string(),
+                    writable: false,
+                }],
+            );
+
+            match resolve_writable_repo(&meta, None, "sync") {
+                Err(BenchError::Command { detail, .. }) => {
+                    assert!(detail.contains("No writable repos"));
+                }
+                other => panic!("expected Command error, got {:?}", other),
+            }
+        }
+
+        #[test]
+        fn test_resolve_writable_repo_explicit() {
+            let meta = make_meta(
+                "test",
+                vec![
+                    RepoSpec {
+                        name: "a".to_string(),
+                        source: "/tmp/a".to_string(),
+                        writable: true,
+                    },
+                    RepoSpec {
+                        name: "b".to_string(),
+                        source: "/tmp/b".to_string(),
+                        writable: true,
+                    },
+                ],
+            );
+
+            let repo = resolve_writable_repo(&meta, Some("b"), "sync").unwrap();
+            assert_eq!(repo.name, "b");
+        }
+    }
 }

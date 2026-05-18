@@ -133,3 +133,136 @@ pub fn run_with_vm_manager(
     output.print(format);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::OutputFormat;
+    use crate::commands::helpers;
+    use crate::exec::test_support::TestVmManager;
+    use crate::types::{BenchInfo, BenchMeta, BenchPaths, BenchState, RepoSpec, CURRENT_SCHEMA};
+    use chrono::Utc;
+    use tempfile::TempDir;
+
+    fn setup_attached_bench(
+        root: &std::path::Path,
+        mount: &std::path::Path,
+        bench_name: &str,
+        vm_name: &str,
+    ) {
+        let paths = BenchPaths::new(root, bench_name);
+        paths.create_dirs().unwrap();
+        let meta = BenchMeta {
+            schema: CURRENT_SCHEMA,
+            bench: BenchInfo {
+                name: bench_name.to_string(),
+                description: None,
+                state: BenchState::Active,
+                created: Utc::now(),
+                last_active: Some(Utc::now()),
+                last_merged: None,
+            },
+            repos: vec![RepoSpec {
+                name: "repo".to_string(),
+                source: "/tmp/repo".to_string(),
+                writable: true,
+            }],
+        };
+        helpers::write_meta(root, bench_name, &meta).unwrap();
+        std::fs::create_dir_all(mount).unwrap();
+        std::os::unix::fs::symlink(paths.data_dir, mount.join(vm_name)).unwrap();
+    }
+
+    #[test]
+    fn test_detach_removes_symlink_and_stops_vm() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let config = crate::config::Config {
+            root: root.clone(),
+            mount_dir: mount.clone(),
+        };
+        setup_attached_bench(&root, &mount, "test-bench", "vm-1");
+
+        let vm_mgr = TestVmManager::new();
+        run_with_vm_manager(&config, "test-bench", None, &vm_mgr, &OutputFormat::Human).unwrap();
+
+        // Symlink removed
+        assert!(!mount.join("vm-1").exists());
+
+        // VM was stopped
+        let calls = vm_mgr.calls.borrow();
+        assert_eq!(calls[0], ("stop".to_string(), "vm-1".to_string()));
+
+        // Intent cleared
+        let stale = crate::intent::check_stale_intents(&root).unwrap();
+        assert!(stale.is_empty());
+    }
+
+    #[test]
+    fn test_detach_no_vm_attached_errors() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&mount).unwrap();
+
+        let config = crate::config::Config {
+            root: root.clone(),
+            mount_dir: mount.clone(),
+        };
+
+        // Create bench without attachment
+        let paths = BenchPaths::new(&root, "lonely");
+        paths.create_dirs().unwrap();
+        let meta = BenchMeta {
+            schema: CURRENT_SCHEMA,
+            bench: BenchInfo {
+                name: "lonely".to_string(),
+                description: None,
+                state: BenchState::Active,
+                created: Utc::now(),
+                last_active: None,
+                last_merged: None,
+            },
+            repos: vec![],
+        };
+        helpers::write_meta(&root, "lonely", &meta).unwrap();
+
+        let vm_mgr = TestVmManager::new();
+        match run_with_vm_manager(&config, "lonely", None, &vm_mgr, &OutputFormat::Human) {
+            Err(BenchError::NoVmAttached { name }) => {
+                assert_eq!(name, "lonely");
+            }
+            other => panic!("expected NoVmAttached, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_detach_with_explicit_vm_flag() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let config = crate::config::Config {
+            root: root.clone(),
+            mount_dir: mount.clone(),
+        };
+        setup_attached_bench(&root, &mount, "test-bench", "vm-1");
+
+        let vm_mgr = TestVmManager::new();
+        run_with_vm_manager(
+            &config,
+            "test-bench",
+            Some("vm-1"),
+            &vm_mgr,
+            &OutputFormat::Human,
+        )
+        .unwrap();
+
+        assert!(!mount.join("vm-1").exists());
+    }
+}

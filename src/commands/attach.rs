@@ -145,3 +145,163 @@ pub fn run_with_vm_manager(
     output.print(format);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::OutputFormat;
+    use crate::commands::helpers;
+    use crate::exec::test_support::TestVmManager;
+    use crate::types::{BenchInfo, BenchMeta, BenchPaths, BenchState, RepoSpec, CURRENT_SCHEMA};
+    use chrono::Utc;
+    use tempfile::TempDir;
+
+    /// Set up a bench on disk that attach can operate on.
+    fn setup_bench(root: &std::path::Path, name: &str, state: BenchState) {
+        let paths = BenchPaths::new(root, name);
+        paths.create_dirs().unwrap();
+        let meta = BenchMeta {
+            schema: CURRENT_SCHEMA,
+            bench: BenchInfo {
+                name: name.to_string(),
+                description: None,
+                state,
+                created: Utc::now(),
+                last_active: Some(Utc::now()),
+                last_merged: None,
+            },
+            repos: vec![RepoSpec {
+                name: "repo".to_string(),
+                source: "/tmp/repo".to_string(),
+                writable: true,
+            }],
+        };
+        helpers::write_meta(root, name, &meta).unwrap();
+    }
+
+    #[test]
+    fn test_attach_creates_symlink_and_starts_vm() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let config = crate::config::Config {
+            root: root.clone(),
+            mount_dir: mount.clone(),
+        };
+        setup_bench(&root, "test-bench", BenchState::Active);
+
+        let vm_mgr = TestVmManager::new();
+
+        run_with_vm_manager(&config, "test-bench", "vm-1", &vm_mgr, &OutputFormat::Human)
+            .unwrap();
+
+        // Verify symlink created
+        let link = mount.join("vm-1");
+        assert!(link.is_symlink());
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            root.join("data/test-bench")
+        );
+
+        // Verify VM was stopped then started
+        let calls = vm_mgr.calls.borrow();
+        assert_eq!(calls[0], ("stop".to_string(), "vm-1".to_string()));
+        assert_eq!(calls[1], ("start".to_string(), "vm-1".to_string()));
+
+        // Verify intent cleared
+        let stale = crate::intent::check_stale_intents(&root).unwrap();
+        assert!(stale.is_empty());
+    }
+
+    #[test]
+    fn test_attach_activates_shelved_bench() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let config = crate::config::Config {
+            root: root.clone(),
+            mount_dir: mount.clone(),
+        };
+        setup_bench(&root, "shelved-bench", BenchState::Shelved);
+
+        let vm_mgr = TestVmManager::new();
+        run_with_vm_manager(
+            &config,
+            "shelved-bench",
+            "vm-1",
+            &vm_mgr,
+            &OutputFormat::Human,
+        )
+        .unwrap();
+
+        // Verify state changed to Active
+        let meta = helpers::read_meta(&root, "shelved-bench").unwrap();
+        assert_eq!(meta.bench.state, BenchState::Active);
+    }
+
+    #[test]
+    fn test_attach_vm_already_attached_elsewhere() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&mount).unwrap();
+
+        let config = crate::config::Config {
+            root: root.clone(),
+            mount_dir: mount.clone(),
+        };
+
+        setup_bench(&root, "bench-a", BenchState::Active);
+        setup_bench(&root, "bench-b", BenchState::Active);
+
+        // Simulate vm-1 already attached to bench-a
+        std::os::unix::fs::symlink(root.join("data/bench-a"), mount.join("vm-1")).unwrap();
+
+        let vm_mgr = TestVmManager::new();
+        match run_with_vm_manager(&config, "bench-b", "vm-1", &vm_mgr, &OutputFormat::Human) {
+            Err(BenchError::VmAlreadyAttached { vm, bench }) => {
+                assert_eq!(vm, "vm-1");
+                assert_eq!(bench, "bench-a");
+            }
+            other => panic!("expected VmAlreadyAttached, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_attach_vm_start_failure_cleans_up_symlink() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let config = crate::config::Config {
+            root: root.clone(),
+            mount_dir: mount.clone(),
+        };
+        setup_bench(&root, "fail-bench", BenchState::Active);
+
+        let vm_mgr = TestVmManager::new();
+        *vm_mgr.fail_start.borrow_mut() = Some("vm-fail".to_string());
+
+        let result = run_with_vm_manager(
+            &config,
+            "fail-bench",
+            "vm-fail",
+            &vm_mgr,
+            &OutputFormat::Human,
+        );
+        assert!(result.is_err());
+
+        // Symlink should have been cleaned up
+        assert!(!mount.join("vm-fail").exists());
+
+        // Intent should be cleared
+        let stale = crate::intent::check_stale_intents(&root).unwrap();
+        assert!(stale.is_empty());
+    }
+}

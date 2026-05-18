@@ -1,17 +1,11 @@
-mod cli;
-mod commands;
-mod config;
-mod error;
-mod exec;
-mod fs;
-mod intent;
-mod lock;
-mod logging;
-mod types;
+use bench::cli::{Cli, Command};
+use bench::commands;
+use bench::config;
+use bench::error::{self, EXIT_ERROR, EXIT_OK};
+use bench::intent;
+use bench::logging;
 
 use clap::Parser;
-use cli::{Cli, Command};
-use error::{EXIT_ERROR, EXIT_OK};
 
 fn main() {
     let cli = Cli::parse();
