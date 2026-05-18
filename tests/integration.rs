@@ -145,15 +145,48 @@ fn test_list_state_filter_invalid() {
 }
 
 #[test]
-fn test_create_missing_repo_flag() {
+fn test_create_no_repos() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
     bench_cmd(root.path(), mount.path())
         .args(["create", "mybench"])
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("--repo"));
+        .success()
+        .stdout(predicate::str::contains("Created bench \"mybench\""));
+
+    // Verify it shows up in list
+    bench_cmd(root.path(), mount.path())
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("mybench"));
+}
+
+#[test]
+fn test_create_no_repos_metadata() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+
+    bench_cmd(root.path(), mount.path())
+        .args(["create", "empty-repos"])
+        .assert()
+        .success();
+
+    // Verify metadata has empty repos array
+    let meta_content =
+        std::fs::read_to_string(root.path().join("meta/empty-repos.toml")).unwrap();
+    assert!(
+        !meta_content.contains("[[repos]]"),
+        "metadata should have no repos entries"
+    );
+
+    // Verify bench status works
+    bench_cmd(root.path(), mount.path())
+        .args(["status", "empty-repos"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Bench: empty-repos"));
 }
 
 #[test]

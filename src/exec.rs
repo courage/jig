@@ -71,6 +71,29 @@ pub mod git {
         Ok(())
     }
 
+    pub fn clone_local(src: &Path, dest: &Path) -> Result<(), BenchError> {
+        // Build Command directly to avoid to_string_lossy() corrupting non-UTF-8 paths
+        tracing::debug!(src = %src.display(), dest = %dest.display(), "git clone --local");
+        let output = Command::new("git")
+            .args(["clone", "--local"])
+            .arg(src)
+            .arg(dest)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| BenchError::Io {
+                context: "running git clone --local".to_string(),
+                source: e,
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(BenchError::GitFailed {
+                context: format!("clone --local {}", src.display()),
+                detail: stderr.trim().to_string(),
+            });
+        }
+        Ok(())
+    }
+
     pub fn clone_from_local(src: &Path, dest: &Path) -> Result<(), BenchError> {
         // Build Command directly to avoid to_string_lossy() corrupting non-UTF-8 paths
         tracing::debug!(src = %src.display(), dest = %dest.display(), "git clone");

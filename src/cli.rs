@@ -33,7 +33,7 @@ pub enum Command {
         #[arg(long)]
         description: Option<String>,
         /// Repo spec: <source>:<mode>[:<name>] where mode is rw or ro
-        #[arg(long = "repo", required = true)]
+        #[arg(long = "repo")]
         repos: Vec<String>,
         /// Path to prompt file
         #[arg(long)]

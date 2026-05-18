@@ -146,8 +146,8 @@ pub fn run(
                     detail: format!("source path does not exist: {}", repo.source),
                 });
             }
-            tracing::info!(repo = %repo.name, source = %repo.source, "reflink copying local repo");
-            crate::fs::reflink_copy(&source_path, &dest)?;
+            tracing::info!(repo = %repo.name, source = %repo.source, "cloning local repo");
+            crate::exec::git::clone_local(&source_path, &dest)?;
         }
 
         // 7. Post-clone setup
