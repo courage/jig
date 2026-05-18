@@ -92,6 +92,68 @@ proptest! {
         );
     }
 
+    /// The result must be safe as a path component — joining it onto a parent
+    /// directory must always create a child, never resolve to the parent itself
+    /// or escape upward.  This catches "." and ".." which cause the bug where
+    /// repo files get dumped directly into repos/writable/.
+    #[test]
+    fn derive_repo_name_is_valid_dir_component(
+        input in prop_oneof![
+            // Edge cases that are likely to cause path-traversal issues
+            Just(".".to_string()),
+            Just("..".to_string()),
+            Just("./".to_string()),
+            Just("../".to_string()),
+            Just("./.".to_string()),
+            Just("../..".to_string()),
+            Just("/".to_string()),
+            Just("///".to_string()),
+            Just(".git".to_string()),
+            Just("".to_string()),
+            // Random inputs to look for other violations
+            ".*",
+        ],
+    ) {
+        use bench::types::derive_repo_name;
+        let result = derive_repo_name(&input);
+
+        prop_assert!(
+            result != "." && result != "..",
+            "derive_repo_name({input:?}) returned {result:?} which is not a valid directory component"
+        );
+
+        // Joining onto a parent must produce a child, not the parent itself
+        let parent = std::path::Path::new("/tmp/repos/writable");
+        let joined = parent.join(&result);
+        prop_assert!(
+            joined != parent.to_path_buf(),
+            "derive_repo_name({input:?}) returned {result:?} which resolves to the parent dir"
+        );
+    }
+
+    /// When the source is a path with real basename segments, the name should
+    /// match the last segment (modulo .git stripping).
+    #[test]
+    fn derive_repo_name_uses_basename(
+        prefix in "(|/[a-z]{1,10}){0,3}",
+        basename in "[a-zA-Z][a-zA-Z0-9_-]{0,19}",
+        git_suffix in prop::bool::ANY,
+        trailing_slashes in "[/]{0,3}",
+    ) {
+        use bench::types::derive_repo_name;
+
+        let source = format!(
+            "{prefix}/{basename}{git}{trailing_slashes}",
+            git = if git_suffix { ".git" } else { "" },
+        );
+
+        let result = derive_repo_name(&source);
+        prop_assert!(
+            result == basename,
+            "derive_repo_name({:?}) should return {:?}, got {:?}", source, basename, result
+        );
+    }
+
     // ========================================================================
     // BenchMeta TOML roundtrip
     // ========================================================================

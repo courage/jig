@@ -145,6 +145,18 @@ pub fn derive_repo_name(source: &str) -> String {
     let path = source.trim_end_matches('/');
     let basename = path.rsplit('/').next().unwrap_or(path);
     let name = basename.strip_suffix(".git").unwrap_or(basename);
+
+    // "." and ".." are not usable as directory names — resolve via canonicalize
+    // so that "." becomes the actual directory name (e.g. "managed-benches").
+    if name == "." || name == ".." {
+        if let Ok(canonical) = std::path::Path::new(source).canonicalize() {
+            if let Some(file_name) = canonical.file_name() {
+                return file_name.to_string_lossy().into_owned();
+            }
+        }
+        return "unnamed-repo".to_string();
+    }
+
     if name.is_empty() {
         "unnamed-repo".to_string()
     } else {
@@ -209,6 +221,68 @@ mod tests {
     #[test]
     fn test_derive_repo_name_trailing_slash() {
         assert_eq!(derive_repo_name("/path/to/repo/"), "repo");
+    }
+
+    #[test]
+    fn test_derive_repo_name_dot() {
+        // "." should resolve to the current directory's basename, not literally "."
+        let name = derive_repo_name(".");
+        assert_ne!(name, ".", "bare '.' must not be used as a repo name");
+        assert_ne!(name, "unnamed-repo");
+        assert!(!name.is_empty());
+    }
+
+    #[test]
+    fn test_derive_repo_name_dotdot() {
+        // ".." should resolve to the parent directory's basename, not literally ".."
+        let name = derive_repo_name("..");
+        assert_ne!(name, "..", "bare '..' must not be used as a repo name");
+        assert_ne!(name, "unnamed-repo");
+        assert!(!name.is_empty());
+    }
+
+    #[test]
+    fn test_derive_repo_name_relative_path() {
+        // "../sibling-project" should give "sibling-project"
+        assert_eq!(derive_repo_name("../sibling-project"), "sibling-project");
+    }
+
+    #[test]
+    fn test_derive_repo_name_relative_with_trailing_slash() {
+        assert_eq!(derive_repo_name("./subdir/repo/"), "repo");
+    }
+
+    #[test]
+    fn test_derive_repo_name_dot_slash() {
+        // "./some-repo" should give "some-repo"
+        assert_eq!(derive_repo_name("./some-repo"), "some-repo");
+    }
+
+    #[test]
+    fn test_derive_repo_name_trailing_dot_git_suffix() {
+        // "." inside a dir named "foo.git" — the .git stripping shouldn't break things
+        assert_eq!(derive_repo_name("/path/to/foo.git"), "foo");
+    }
+
+    #[test]
+    fn test_derive_repo_name_multiple_trailing_slashes() {
+        assert_eq!(derive_repo_name("/path/to/repo///"), "repo");
+    }
+
+    #[test]
+    fn test_derive_repo_name_url_no_git_suffix() {
+        assert_eq!(
+            derive_repo_name("https://github.com/org/my-project"),
+            "my-project"
+        );
+    }
+
+    #[test]
+    fn test_derive_repo_name_ssh_url() {
+        assert_eq!(
+            derive_repo_name("git@github.com:org/repo.git"),
+            "repo"
+        );
     }
 
     #[test]
