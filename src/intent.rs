@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::error::BenchError;
+use crate::error::JigError;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -17,20 +17,20 @@ pub struct IntentLog {
 #[serde(tag = "type")]
 pub enum Operation {
     Attach {
-        bench: String,
+        jig: String,
         vm: String,
         phase: AttachPhase,
     },
     Detach {
-        bench: String,
+        jig: String,
         vm: String,
         phase: DetachPhase,
     },
     Create {
-        bench: String,
+        jig: String,
     },
     Destroy {
-        bench: String,
+        jig: String,
     },
 }
 
@@ -47,10 +47,10 @@ pub enum DetachPhase {
 
 /// Write a per-operation intent file. Returns the path so callers can pass it
 /// to `clear_intent` on success.
-pub fn write_intent(root: &Path, intent: &IntentLog) -> Result<PathBuf, BenchError> {
+pub fn write_intent(root: &Path, intent: &IntentLog) -> Result<PathBuf, JigError> {
     let filename = intent_filename(&intent.operation, intent.pid);
     let path = root.join(&filename);
-    let content = toml::to_string(intent).map_err(|e| BenchError::TomlSerialize {
+    let content = toml::to_string(intent).map_err(|e| JigError::TomlSerialize {
         context: "serializing intent log".to_string(),
         source: e,
     })?;
@@ -59,11 +59,11 @@ pub fn write_intent(root: &Path, intent: &IntentLog) -> Result<PathBuf, BenchErr
 }
 
 /// Remove a specific intent file after a successful operation.
-pub fn clear_intent(path: &Path) -> Result<(), BenchError> {
+pub fn clear_intent(path: &Path) -> Result<(), JigError> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(BenchError::Io {
+        Err(e) => Err(JigError::Io {
             context: format!("clearing intent log {}", path.display()),
             source: e,
         }),
@@ -72,13 +72,13 @@ pub fn clear_intent(path: &Path) -> Result<(), BenchError> {
 
 /// Scan for stale intent files on startup. Returns all intent files whose
 /// owning PID is no longer alive.
-pub fn check_stale_intents(root: &Path) -> Result<Vec<(PathBuf, IntentLog)>, BenchError> {
+pub fn check_stale_intents(root: &Path) -> Result<Vec<(PathBuf, IntentLog)>, JigError> {
     let mut stale = Vec::new();
     let entries = match std::fs::read_dir(root) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(stale),
         Err(e) => {
-            return Err(BenchError::Io {
+            return Err(JigError::Io {
                 context: format!("reading directory {}", root.display()),
                 source: e,
             })
@@ -126,23 +126,23 @@ pub fn recover(
     config: &Config,
     intent_path: &Path,
     intent: &IntentLog,
-) -> Result<(), BenchError> {
+) -> Result<(), JigError> {
     match &intent.operation {
         Operation::Attach {
-            bench,
+            jig,
             vm,
             phase: AttachPhase::SymlinkUpdated,
         } => {
             let link = config.mount_dir.join(vm);
             let _ = std::fs::remove_file(&link);
             tracing::warn!(
-                bench,
+                jig,
                 vm,
                 "Recovered from interrupted attach: removed stale symlink"
             );
         }
         Operation::Attach {
-            bench,
+            jig,
             vm,
             phase: AttachPhase::VmStarted,
         } => {
@@ -151,13 +151,13 @@ pub fn recover(
             let link = config.mount_dir.join(vm);
             let _ = std::fs::remove_file(&link);
             tracing::warn!(
-                bench,
+                jig,
                 vm,
                 "Recovered from interrupted attach: stopped VM and removed symlink"
             );
         }
         Operation::Detach {
-            bench: _,
+            jig: _,
             vm,
             phase: DetachPhase::VmStopped,
         } => {
@@ -165,21 +165,21 @@ pub fn recover(
             let _ = std::fs::remove_file(&link);
             tracing::warn!(vm, "Recovered from interrupted detach: removed stale symlink");
         }
-        Operation::Create { bench } => {
+        Operation::Create { jig } => {
             // Partial create — RollbackGuard should have handled this, but clean up if not
-            let data_dir = root.join("data").join(bench);
-            let meta_file = root.join("meta").join(format!("{bench}.toml"));
+            let data_dir = root.join("data").join(jig);
+            let meta_file = root.join("meta").join(format!("{jig}.toml"));
             let _ = std::fs::remove_dir_all(&data_dir);
             let _ = std::fs::remove_file(&meta_file);
-            tracing::warn!(bench, "Recovered from interrupted create: cleaned up partial state");
+            tracing::warn!(jig, "Recovered from interrupted create: cleaned up partial state");
         }
-        Operation::Destroy { bench } => {
+        Operation::Destroy { jig } => {
             // Partial destroy — data may be partially removed. Finish it.
-            let data_dir = root.join("data").join(bench);
-            let meta_file = root.join("meta").join(format!("{bench}.toml"));
+            let data_dir = root.join("data").join(jig);
+            let meta_file = root.join("meta").join(format!("{jig}.toml"));
             let _ = std::fs::remove_dir_all(&data_dir);
             let _ = std::fs::remove_file(&meta_file);
-            tracing::warn!(bench, "Recovered from interrupted destroy: finished cleanup");
+            tracing::warn!(jig, "Recovered from interrupted destroy: finished cleanup");
         }
     }
     clear_intent(intent_path)?;
@@ -188,10 +188,10 @@ pub fn recover(
 
 fn intent_filename(op: &Operation, pid: u32) -> String {
     let tag = match op {
-        Operation::Attach { bench, vm, .. } => format!("attach-{bench}-{vm}"),
-        Operation::Detach { bench, vm, .. } => format!("detach-{bench}-{vm}"),
-        Operation::Create { bench } => format!("create-{bench}"),
-        Operation::Destroy { bench } => format!("destroy-{bench}"),
+        Operation::Attach { jig, vm, .. } => format!("attach-{jig}-{vm}"),
+        Operation::Detach { jig, vm, .. } => format!("detach-{jig}-{vm}"),
+        Operation::Create { jig } => format!("create-{jig}"),
+        Operation::Destroy { jig } => format!("destroy-{jig}"),
     };
     format!("{INTENT_PREFIX}{tag}.{pid}")
 }
@@ -219,7 +219,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let intent = IntentLog {
             operation: Operation::Attach {
-                bench: "test-bench".to_string(),
+                jig: "test-jig".to_string(),
                 vm: "vm-1".to_string(),
                 phase: AttachPhase::SymlinkUpdated,
             },
@@ -245,7 +245,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let intent = IntentLog {
             operation: Operation::Create {
-                bench: "stale-bench".to_string(),
+                jig: "stale-jig".to_string(),
             },
             started: Utc::now(),
             pid: 999999999, // very unlikely to be a real PID
@@ -271,14 +271,14 @@ mod tests {
 
         let intent1 = IntentLog {
             operation: Operation::Create {
-                bench: "bench-a".to_string(),
+                jig: "jig-a".to_string(),
             },
             started: Utc::now(),
             pid: 999999998,
         };
         let intent2 = IntentLog {
             operation: Operation::Destroy {
-                bench: "bench-b".to_string(),
+                jig: "jig-b".to_string(),
             },
             started: Utc::now(),
             pid: 999999999,

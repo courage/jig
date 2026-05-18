@@ -38,7 +38,7 @@ proptest! {
         use_name in any::<bool>(),
         name in name_strategy(),
     ) {
-        use bench::types::parse_repo_flag;
+        use jig::types::parse_repo_flag;
 
         let mode = if writable { "rw" } else { "ro" };
 
@@ -67,7 +67,7 @@ proptest! {
                 && !s.contains(":rw:") && !s.contains(":ro:")
             }),
     ) {
-        use bench::types::parse_repo_flag;
+        use jig::types::parse_repo_flag;
         prop_assert!(parse_repo_flag(&s).is_err());
     }
 
@@ -77,14 +77,14 @@ proptest! {
 
     #[test]
     fn derive_repo_name_never_empty(input in ".*") {
-        use bench::types::derive_repo_name;
+        use jig::types::derive_repo_name;
         let result = derive_repo_name(&input);
         prop_assert!(!result.is_empty());
     }
 
     #[test]
     fn derive_repo_name_strips_git_suffix(input in ".*") {
-        use bench::types::derive_repo_name;
+        use jig::types::derive_repo_name;
         let result = derive_repo_name(&input);
         prop_assert!(
             !result.ends_with(".git"),
@@ -114,7 +114,7 @@ proptest! {
             ".*",
         ],
     ) {
-        use bench::types::derive_repo_name;
+        use jig::types::derive_repo_name;
         let result = derive_repo_name(&input);
 
         prop_assert!(
@@ -140,7 +140,7 @@ proptest! {
         git_suffix in prop::bool::ANY,
         trailing_slashes in "[/]{0,3}",
     ) {
-        use bench::types::derive_repo_name;
+        use jig::types::derive_repo_name;
 
         let source = format!(
             "{prefix}/{basename}{git}{trailing_slashes}",
@@ -155,11 +155,11 @@ proptest! {
     }
 
     // ========================================================================
-    // BenchMeta TOML roundtrip
+    // JigMeta TOML roundtrip
     // ========================================================================
 
     #[test]
-    fn bench_meta_toml_roundtrip(
+    fn jig_meta_toml_roundtrip(
         name in "[a-zA-Z][a-zA-Z0-9_-]{0,29}",
         has_desc in any::<bool>(),
         desc in "[a-zA-Z0-9 _-]{0,50}",
@@ -169,13 +169,13 @@ proptest! {
         repo_sources in prop::collection::vec("[a-zA-Z0-9/._:-]{1,40}", 0..5),
         repo_writable in prop::collection::vec(any::<bool>(), 0..5),
     ) {
-        use bench::types::{BenchInfo, BenchMeta, BenchState, RepoSpec, CURRENT_SCHEMA};
+        use jig::types::{JigInfo, JigMeta, JigState, RepoSpec, CURRENT_SCHEMA};
         use chrono::Utc;
 
         let state = if is_active {
-            BenchState::Active
+            JigState::Active
         } else {
-            BenchState::Shelved
+            JigState::Shelved
         };
 
         let repos: Vec<RepoSpec> = (0..num_repos)
@@ -188,9 +188,9 @@ proptest! {
             })
             .collect();
 
-        let meta = BenchMeta {
+        let meta = JigMeta {
             schema: CURRENT_SCHEMA,
-            bench: BenchInfo {
+            jig: JigInfo {
                 name: name.clone(),
                 description: if has_desc { Some(desc.clone()) } else { None },
                 state,
@@ -202,11 +202,11 @@ proptest! {
         };
 
         let serialized = toml::to_string(&meta).unwrap();
-        let deserialized: BenchMeta = toml::from_str(&serialized).unwrap();
+        let deserialized: JigMeta = toml::from_str(&serialized).unwrap();
 
         prop_assert_eq!(deserialized.schema, meta.schema);
-        prop_assert_eq!(&deserialized.bench.name, &name);
-        prop_assert_eq!(deserialized.bench.state, state);
+        prop_assert_eq!(&deserialized.jig.name, &name);
+        prop_assert_eq!(deserialized.jig.state, state);
         prop_assert_eq!(deserialized.repos.len(), repos.len());
         for (orig, deser) in repos.iter().zip(deserialized.repos.iter()) {
             prop_assert_eq!(&orig.name, &deser.name);
@@ -221,20 +221,20 @@ proptest! {
 
     #[test]
     fn intent_log_toml_roundtrip(
-        bench_name in "[a-zA-Z][a-zA-Z0-9_-]{0,19}",
+        jig_name in "[a-zA-Z][a-zA-Z0-9_-]{0,19}",
         vm_name in "[a-zA-Z][a-zA-Z0-9_-]{0,19}",
         variant in 0..4u32,
         pid in 1..100000u32,
         attach_phase_sym in any::<bool>(),
     ) {
-        use bench::intent::{AttachPhase, DetachPhase, IntentLog, Operation};
+        use jig::intent::{AttachPhase, DetachPhase, IntentLog, Operation};
         use chrono::Utc;
 
         let operation = match variant {
-            0 => Operation::Create { bench: bench_name.clone() },
-            1 => Operation::Destroy { bench: bench_name.clone() },
+            0 => Operation::Create { jig: jig_name.clone() },
+            1 => Operation::Destroy { jig: jig_name.clone() },
             2 => Operation::Attach {
-                bench: bench_name.clone(),
+                jig: jig_name.clone(),
                 vm: vm_name.clone(),
                 phase: if attach_phase_sym {
                     AttachPhase::SymlinkUpdated
@@ -243,7 +243,7 @@ proptest! {
                 },
             },
             _ => Operation::Detach {
-                bench: bench_name.clone(),
+                jig: jig_name.clone(),
                 vm: vm_name.clone(),
                 phase: DetachPhase::VmStopped,
             },
@@ -262,23 +262,23 @@ proptest! {
         // Check operation type survived roundtrip
         match (&intent.operation, &deserialized.operation) {
             (
-                bench::intent::Operation::Create { bench: a },
-                bench::intent::Operation::Create { bench: b },
+                jig::intent::Operation::Create { jig: a },
+                jig::intent::Operation::Create { jig: b },
             ) => prop_assert_eq!(a, b),
             (
-                bench::intent::Operation::Destroy { bench: a },
-                bench::intent::Operation::Destroy { bench: b },
+                jig::intent::Operation::Destroy { jig: a },
+                jig::intent::Operation::Destroy { jig: b },
             ) => prop_assert_eq!(a, b),
             (
-                bench::intent::Operation::Attach { bench: ab, vm: av, .. },
-                bench::intent::Operation::Attach { bench: bb, vm: bv, .. },
+                jig::intent::Operation::Attach { jig: ab, vm: av, .. },
+                jig::intent::Operation::Attach { jig: bb, vm: bv, .. },
             ) => {
                 prop_assert_eq!(ab, bb);
                 prop_assert_eq!(av, bv);
             }
             (
-                bench::intent::Operation::Detach { bench: ab, vm: av, .. },
-                bench::intent::Operation::Detach { bench: bb, vm: bv, .. },
+                jig::intent::Operation::Detach { jig: ab, vm: av, .. },
+                jig::intent::Operation::Detach { jig: bb, vm: bv, .. },
             ) => {
                 prop_assert_eq!(ab, bb);
                 prop_assert_eq!(av, bv);
@@ -296,11 +296,11 @@ proptest! {
         flag_root in "/[a-zA-Z0-9/_-]{1,30}",
         env_root in "/[a-zA-Z0-9/_-]{1,30}",
     ) {
-        use bench::config::{ConfigEnv, resolve_config_with_env};
+        use jig::config::{ConfigEnv, resolve_config_with_env};
 
         let env = ConfigEnv {
-            bench_root: Some(env_root),
-            bench_mount_dir: None,
+            jig_root: Some(env_root),
+            jig_mount_dir: None,
             home: Some("/home/test".to_string()),
         };
 
@@ -318,11 +318,11 @@ proptest! {
         abs_path in "/[a-zA-Z0-9/_-]{0,30}",
         home in "/home/[a-zA-Z]{1,10}",
     ) {
-        use bench::config::{ConfigEnv, resolve_config_with_env};
+        use jig::config::{ConfigEnv, resolve_config_with_env};
 
         let env = ConfigEnv {
-            bench_root: None,
-            bench_mount_dir: None,
+            jig_root: None,
+            jig_mount_dir: None,
             home: Some(home),
         };
 

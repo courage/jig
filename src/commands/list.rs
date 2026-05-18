@@ -2,18 +2,18 @@ use crate::cli::OutputFormat;
 use crate::commands::helpers;
 use crate::commands::CommandOutput;
 use crate::config::Config;
-use crate::error::BenchError;
-use crate::types::BenchState;
+use crate::error::JigError;
+use crate::types::JigState;
 
 struct ListOutput {
-    benches: Vec<BenchEntry>,
+    jigs: Vec<JigEntry>,
     verbose: bool,
 }
 
-struct BenchEntry {
+struct JigEntry {
     name: String,
     description: Option<String>,
-    state: BenchState,
+    state: JigState,
     vm: Option<String>,
     repos: Vec<String>,
     created: String,
@@ -21,14 +21,14 @@ struct BenchEntry {
 
 impl CommandOutput for ListOutput {
     fn print_human(&self) {
-        if self.benches.is_empty() {
-            println!("No benches found.");
+        if self.jigs.is_empty() {
+            println!("No jigs found.");
             return;
         }
 
         // Calculate column widths
         let max_name = self
-            .benches
+            .jigs
             .iter()
             .map(|b| b.name.len())
             .max()
@@ -43,7 +43,7 @@ impl CommandOutput for ListOutput {
                 width_name = max_name, width_state = max_state,
             );
 
-            for b in &self.benches {
+            for b in &self.jigs {
                 let vm = b.vm.as_deref().unwrap_or("-");
                 let desc = b.description.as_deref().unwrap_or("");
                 let repos = b.repos.join(", ");
@@ -66,7 +66,7 @@ impl CommandOutput for ListOutput {
                 width_name = max_name, width_state = max_state,
             );
 
-            for b in &self.benches {
+            for b in &self.jigs {
                 let vm = b.vm.as_deref().unwrap_or("-");
                 let desc = b.description.as_deref().unwrap_or("");
                 println!(
@@ -84,7 +84,7 @@ impl CommandOutput for ListOutput {
 
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
-            "benches": self.benches.iter().map(|b| serde_json::json!({
+            "jigs": self.jigs.iter().map(|b| serde_json::json!({
                 "name": b.name,
                 "description": b.description,
                 "state": b.state.to_string(),
@@ -102,13 +102,13 @@ pub fn run(
     state_filter: Option<&str>,
     verbose: bool,
     format: &OutputFormat,
-) -> Result<(), BenchError> {
+) -> Result<(), JigError> {
     // Parse state filter
-    let state: Option<BenchState> = match state_filter {
-        Some("active") => Some(BenchState::Active),
-        Some("shelved") => Some(BenchState::Shelved),
+    let state: Option<JigState> = match state_filter {
+        Some("active") => Some(JigState::Active),
+        Some("shelved") => Some(JigState::Shelved),
         Some(other) => {
-            return Err(BenchError::Command {
+            return Err(JigError::Command {
                 context: "parsing --state filter".to_string(),
                 detail: format!("Unknown state \"{other}\". Valid values: active, shelved"),
             });
@@ -116,23 +116,23 @@ pub fn run(
         None => None,
     };
 
-    // Read all bench metadata
-    let names = helpers::list_bench_names(&config.root)?;
+    // Read all jig metadata
+    let names = helpers::list_jig_names(&config.root)?;
     let vm_map = helpers::scan_vm_attachments(config)?;
 
-    let mut benches = Vec::new();
+    let mut jigs = Vec::new();
     for name in &names {
         let meta = match helpers::read_meta(&config.root, name) {
             Ok(m) => m,
             Err(e) => {
-                tracing::warn!(bench = name, error = %e, "skipping bench with unreadable metadata");
+                tracing::warn!(jig = name, error = %e, "skipping jig with unreadable metadata");
                 continue;
             }
         };
 
         // Apply state filter
         if let Some(ref s) = state {
-            if meta.bench.state != *s {
+            if meta.jig.state != *s {
                 continue;
             }
         }
@@ -140,9 +140,9 @@ pub fn run(
         // Apply substring filter
         if let Some(f) = filter {
             let f_lower = f.to_lowercase();
-            let matches_name = meta.bench.name.to_lowercase().contains(&f_lower);
+            let matches_name = meta.jig.name.to_lowercase().contains(&f_lower);
             let matches_desc = meta
-                .bench
+                .jig
                 .description
                 .as_ref()
                 .map(|d| d.to_lowercase().contains(&f_lower))
@@ -152,17 +152,17 @@ pub fn run(
             }
         }
 
-        benches.push(BenchEntry {
-            name: meta.bench.name.clone(),
-            description: meta.bench.description.clone(),
-            state: meta.bench.state,
-            vm: vm_map.get(&meta.bench.name).cloned(),
+        jigs.push(JigEntry {
+            name: meta.jig.name.clone(),
+            description: meta.jig.description.clone(),
+            state: meta.jig.state,
+            vm: vm_map.get(&meta.jig.name).cloned(),
             repos: meta.repos.iter().map(|r| r.name.clone()).collect(),
-            created: meta.bench.created.format("%Y-%m-%d %H:%M").to_string(),
+            created: meta.jig.created.format("%Y-%m-%d %H:%M").to_string(),
         });
     }
 
-    let output = ListOutput { benches, verbose };
+    let output = ListOutput { jigs, verbose };
     output.print(format);
     Ok(())
 }

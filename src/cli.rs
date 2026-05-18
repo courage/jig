@@ -1,12 +1,12 @@
 use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
-#[command(name = "bench", about = "Manage microVM workstream benches")]
+#[command(name = "jig", about = "Manage microVM workstream jigs")]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
 
-    /// Bench root directory
+    /// Jig root directory
     #[arg(long, global = true)]
     pub root: Option<String>,
 
@@ -27,7 +27,7 @@ pub enum OutputFormat {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Create a new bench
+    /// Create a new jig
     Create {
         name: String,
         #[arg(long)]
@@ -39,20 +39,20 @@ pub enum Command {
         #[arg(long)]
         prompt: Option<String>,
     },
-    /// Duplicate a bench via reflink copy
+    /// Duplicate a jig via reflink copy
     Fork {
         existing: String,
         new_name: String,
         #[arg(long)]
         description: Option<String>,
     },
-    /// Permanently delete a bench
+    /// Permanently delete a jig
     Destroy {
         name: String,
         #[arg(long)]
         force: bool,
     },
-    /// List benches
+    /// List jigs
     List {
         /// Substring filter across names and descriptions
         filter: Option<String>,
@@ -61,20 +61,20 @@ pub enum Command {
         #[arg(long, short)]
         verbose: bool,
     },
-    /// Show detailed bench status
+    /// Show detailed jig status
     Status { name: String },
-    /// Attach a VM to a bench
+    /// Attach a VM to a jig
     Attach {
-        bench_name: String,
+        jig_name: String,
         vm_name: String,
     },
-    /// Detach VM from a bench
+    /// Detach VM from a jig
     Detach {
-        bench_name: String,
+        jig_name: String,
         #[arg(long)]
         vm: Option<String>,
     },
-    /// Shelve a bench (clear ephemeral data)
+    /// Shelve a jig (clear ephemeral data)
     Shelve { name: String },
     /// Rebase workspace changes into source repo
     Merge {
@@ -88,7 +88,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Pull upstream changes into bench repo copy
+    /// Pull upstream changes into jig repo copy
     Sync {
         name: String,
         #[arg(long)]

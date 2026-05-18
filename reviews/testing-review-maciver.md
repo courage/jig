@@ -1,8 +1,8 @@
-# Testing Strategy Review: bench CLI
+# Testing Strategy Review: jig CLI
 
 **Reviewer:** David MacIver
 **Date:** 2026-05-18
-**Project:** bench -- CLI for managing microVM workstream benches (~4,000 LOC Rust)
+**Project:** jig -- CLI for managing microVM workstream jigs (~4,000 LOC Rust)
 **Scope:** Full test suite assessment, property-based testing applicability, hegel-rust evaluation
 
 ---
@@ -19,14 +19,14 @@ actually testing.
 colons (the `https://example.com:8080` case is exactly the kind of thing that
 catches real bugs), explicit names, and a couple of error cases. The
 `derive_repo_name` tests cover the three main branches. The serialization
-roundtrip test verifies that `BenchMeta` survives a TOML encode/decode cycle.
-The `BenchPaths` construction test is a bit trivial but fine.
+roundtrip test verifies that `JigMeta` survives a TOML encode/decode cycle.
+The `JigPaths` construction test is a bit trivial but fine.
 
 **`src/config.rs` (3 tests):** Good use of the `ConfigEnv` struct to make
 config resolution testable without touching process-global environment
 variables. The three tests cover the precedence chain: flags > env > defaults.
 Missing: there is no test for tilde expansion on the bare path `"~"` combined
-with `None` for home. That is tested for `"~/benches"` but the `path == "~"`
+with `None` for home. That is tested for `"~/jigs"` but the `path == "~"`
 branch only appears in the `test_expand_tilde` test.
 
 **`src/fs.rs` (6 tests):** These are solid operational tests. `atomic_write_file`
@@ -58,7 +58,7 @@ blunt about this.
 
 **1,847 lines of completely untested command logic.** This includes:
 
-- `create.rs` (212 lines) -- The entire bench creation flow: repo flag
+- `create.rs` (212 lines) -- The entire jig creation flow: repo flag
   parsing dispatch, name collision detection, directory tree creation,
   repo cloning (URL vs local path), jj initialization, remote stripping,
   prompt copying, metadata writing, rollback guard coordination. The
@@ -69,9 +69,9 @@ blunt about this.
   context, but you would not know without a test.
 
 - `attach.rs` (148 lines) -- Lock acquisition ordering (global then
-  per-bench), state transitions (shelved to active on attach), VM
-  double-attachment prevention (both directions: VM-to-bench and
-  bench-to-VM), intent logging, symlink creation, ephemeral clearing,
+  per-jig), state transitions (shelved to active on attach), VM
+  double-attachment prevention (both directions: VM-to-jig and
+  jig-to-VM), intent logging, symlink creation, ephemeral clearing,
   VM start with rollback on failure.
 
 - `detach.rs` (136 lines) -- Similar lock ordering, symlink target
@@ -95,8 +95,8 @@ blunt about this.
 - `fork.rs`, `shelve.rs`, `sync.rs`, `list.rs`, `status.rs` -- All untested.
 
 - `helpers` module in `mod.rs` (209 lines) -- `read_meta`, `write_meta`,
-  `list_bench_names`, `scan_vm_attachments`, `find_vm_for_bench`,
-  `find_bench_for_vm`, `resolve_writable_repo`. These are the shared
+  `list_jig_names`, `scan_vm_attachments`, `find_vm_for_jig`,
+  `find_jig_for_vm`, `resolve_writable_repo`. These are the shared
   building blocks that every command uses. They are tested only indirectly
   through the integration tests, and only on the error paths.
 
@@ -122,20 +122,20 @@ The failure modes that matter most are:
    metadata). None of this is tested.
 
 3. **Lock ordering violations** -- The documented lock ordering (global,
-   per-bench, source-repo) is enforced by convention in each command. A test
+   per-jig, source-repo) is enforced by convention in each command. A test
    that exercises concurrent operations would catch ordering mistakes.
    Currently there are no such tests.
 
 4. **Symlink target validation** -- The `detach` command validates that the
-   symlink target matches the expected bench data directory before removal.
-   This is a safety check that prevents detaching the wrong bench. It is
+   symlink target matches the expected jig data directory before removal.
+   This is a safety check that prevents detaching the wrong jig. It is
    not tested.
 
-5. **State machine violations** -- Shelving an already-shelved bench should
-   error. Attaching to a bench that already has a different VM should error.
-   Destroying a bench with an attached VM should error. These invariants are
+5. **State machine violations** -- Shelving an already-shelved jig should
+   error. Attaching to a jig that already has a different VM should error.
+   Destroying a jig with an attached VM should error. These invariants are
    only partially covered by integration tests checking error messages for
-   nonexistent benches.
+   nonexistent jigs.
 
 ---
 
@@ -163,10 +163,10 @@ slashes, `.git` suffixes, and the empty-string fallback. A generator that
 produces realistic-looking paths and URLs would quickly explore the corners
 (double slashes, `.git.git`, paths that are entirely slashes, etc.).
 
-**3. Serialization roundtrips (`BenchMeta`, `IntentLog`) -- High value.**
+**3. Serialization roundtrips (`JigMeta`, `IntentLog`) -- High value.**
 This is the classic property-based testing use case. You have one hand-crafted
-roundtrip test for `BenchMeta`. A PBT approach would generate arbitrary
-`BenchMeta` values (varying numbers of repos, different states, optional
+roundtrip test for `JigMeta`. A PBT approach would generate arbitrary
+`JigMeta` values (varying numbers of repos, different states, optional
 fields present or absent, Unicode in names and descriptions, edge-case
 timestamps) and verify that `toml::to_string` followed by `toml::from_str`
 produces an equivalent value. This catches serde attribute bugs, TOML
@@ -215,14 +215,14 @@ an integration test). PBT does not help here.
 
 **5. The `CommandOutput` trait implementations.** These format data for
 display. Testing them means snapshot-testing the output or checking for
-specific substrings. PBT could generate arbitrary `BenchMeta` values and
+specific substrings. PBT could generate arbitrary `JigMeta` values and
 verify that the JSON output round-trips through serde_json, but the value
 is marginal.
 
 ### The special case: stateful testing
 
 There is one area where PBT could add enormous value but requires a specific
-technique: **stateful testing of the bench lifecycle**.
+technique: **stateful testing of the jig lifecycle**.
 
 Hegel-rust has a `stateful.rs` module. In Hypothesis, stateful testing
 (via `RuleBasedStateMachine`) is how you test that a sequence of operations
@@ -234,7 +234,7 @@ machine is:
 - Invariants: meta/data consistency, symlink correctness, no orphaned
   data, lock ordering
 
-A stateful PBT would generate random sequences of bench operations and
+A stateful PBT would generate random sequences of jig operations and
 check that invariants hold after each step. This is the highest-value
 PBT application for this project, but it requires significant test
 infrastructure (a harness with a temp directory, a `TestVmManager`, and
@@ -277,13 +277,13 @@ name. Better: `derive_repo_name(s)` never ends with `.git`.
 
 ### 3.2 Serialization roundtrip properties
 
-**Property: `BenchMeta` TOML roundtrip.**
-For any generated `BenchMeta` value, `toml::from_str(toml::to_string(m))` is
+**Property: `JigMeta` TOML roundtrip.**
+For any generated `JigMeta` value, `toml::from_str(toml::to_string(m))` is
 equivalent to the original (modulo `DateTime` precision). This requires a
-generator for `BenchMeta` that produces:
-- Arbitrary bench names (including Unicode, whitespace, empty strings)
+generator for `JigMeta` that produces:
+- Arbitrary jig names (including Unicode, whitespace, empty strings)
 - 0..N `RepoSpec` entries
-- `BenchState` in {Active, Shelved}
+- `JigState` in {Active, Shelved}
 - Optional description, last_active, last_merged
 - Schema version in a reasonable range
 
@@ -293,7 +293,7 @@ which has known edge cases with certain field values. A generator should
 produce all four operation variants.
 
 **Property: Schema version validation.**
-For any `BenchMeta` with `schema > CURRENT_SCHEMA`, `helpers::read_meta`
+For any `JigMeta` with `schema > CURRENT_SCHEMA`, `helpers::read_meta`
 should return `Err(UnsupportedSchema { .. })`. For `schema <= CURRENT_SCHEMA`,
 it should succeed (assuming the file is otherwise valid).
 
@@ -327,7 +327,7 @@ should produce nested directory structures.
 ### 3.4 Config resolution properties
 
 **Property: Flag always wins.**
-For any combination of `flag_root`, `env.bench_root`, `config_file.root`, and
+For any combination of `flag_root`, `env.jig_root`, `config_file.root`, and
 default, if `flag_root` is `Some(x)`, then `config.root` starts with `x`
 (modulo tilde expansion).
 
@@ -350,10 +350,10 @@ This is exactly what `doctor` checks, so the property is: after any
 operation sequence, `doctor` reports zero issues.
 
 **Invariant: `destroy` is final.**
-After `destroy(name)`, `read_meta(name)` returns `BenchNotFound`.
+After `destroy(name)`, `read_meta(name)` returns `JigNotFound`.
 
 **Invariant: `shelve` is idempotent (in error).**
-`shelve(name)` on an already-shelved bench returns an error. The state
+`shelve(name)` on an already-shelved jig returns an error. The state
 does not change.
 
 **Invariant: `fork` produces independent copies.**
@@ -385,7 +385,7 @@ of PID.
 Hegel-rust is modeled on Hypothesis, which means it uses the draw-based
 approach to test case generation. This is the right design. The draw-based
 API means you can compose generators sequentially and conditionally, which
-matters for generating complex structures like `BenchMeta` where the repos
+matters for generating complex structures like `JigMeta` where the repos
 list has variable length and each repo has correlated fields.
 
 The `#[hegel::test]` attribute is a clean integration point for Rust.
@@ -396,16 +396,16 @@ The `stateful.rs` module is intriguing. If it provides something
 analogous to Hypothesis's `RuleBasedStateMachine`, it is exactly what
 this project needs for lifecycle testing. Hypothesis stateful testing
 has found more real bugs per line of test code than any other technique
-I know of, and the bench lifecycle is a textbook fit.
+I know of, and the jig lifecycle is a textbook fit.
 
 The automatic shrinking is critical. When a test finds that a sequence
-of 15 bench operations leaves an orphaned data directory, you need
+of 15 jig operations leaves an orphaned data directory, you need
 shrinking to tell you that the minimal case is "create, then crash
 during destroy." Without shrinking, you are staring at 15 operations
 trying to figure out which ones mattered.
 
 The time generators (`time.rs`) are useful for this project.
-`BenchMeta` has `DateTime<Utc>` fields, and `IntentLog` has a `started`
+`JigMeta` has `DateTime<Utc>` fields, and `IntentLog` has a `started`
 timestamp that is compared against `Utc::now()` for the 24-hour
 staleness check. Generating edge-case timestamps (epoch, far future,
 exactly 24 hours ago) is valuable.
@@ -433,11 +433,11 @@ over the generators you use, so that framework API changes are isolated.
 tuples, collections, time, combinators) cover the basics. What is missing
 for this project:
 - No `PathBuf` generator (needed for filesystem property tests)
-- No enum generator (needed for `BenchState`, `Operation`, etc.)
+- No enum generator (needed for `JigState`, `Operation`, etc.)
 - No `Option<T>` generator (needed for optional fields everywhere)
 
 These are easy to build from the combinators, but you will need to
-write custom generators for `BenchMeta`, `IntentLog`, `Operation`,
+write custom generators for `JigMeta`, `IntentLog`, `Operation`,
 `RepoSpec`, `RepoFlag`, etc. This is normal -- in Hypothesis, you
 would write custom `@st.composite` strategies for domain types. In
 hegel-rust, you would use the compose/combinator generators.
@@ -468,16 +468,16 @@ Prioritized by risk reduction per unit of effort.
 
 The single highest-value improvement is adding integration tests that
 exercise the successful paths of the core commands. You have the
-infrastructure (`bench_cmd` helper, `TempDir`, `assert_cmd`). You need:
+infrastructure (`jig_cmd` helper, `TempDir`, `assert_cmd`). You need:
 
-1. **Create a bench with a local repo, then verify it exists.**
+1. **Create a jig with a local repo, then verify it exists.**
    This requires a real git repo in a TempDir as the source. Initialize
    it with `git init && git commit --allow-empty -m "init"`.
-   Then `bench create test-bench --repo /path:rw`. Verify exit code 0.
-   Verify metadata file exists at `root/meta/test-bench.toml`. Verify
+   Then `jig create test-jig --repo /path:rw`. Verify exit code 0.
+   Verify metadata file exists at `root/meta/test-jig.toml`. Verify
    data directory exists. Verify the repo was copied.
 
-2. **Create, then list, then status.** Verify list shows the bench.
+2. **Create, then list, then status.** Verify list shows the jig.
    Verify status shows correct state.
 
 3. **Create, then shelve, then verify state is shelved.** Use `--format json`
@@ -499,13 +499,13 @@ the value is today.
 
 The `helpers` module is the shared foundation. Test it directly:
 
-1. **`read_meta` / `write_meta` roundtrip.** Write a `BenchMeta` to
+1. **`read_meta` / `write_meta` roundtrip.** Write a `JigMeta` to
    a TempDir, read it back, verify equality.
 
 2. **`read_meta` with schema version > CURRENT_SCHEMA.** Verify
    `UnsupportedSchema` error.
 
-3. **`list_bench_names` with multiple benches.** Verify alphabetical sort.
+3. **`list_jig_names` with multiple jigs.** Verify alphabetical sort.
 
 4. **`scan_vm_attachments` with symlinks.** Create symlinks in a
    TempDir and verify the returned map.
@@ -513,7 +513,7 @@ The `helpers` module is the shared foundation. Test it directly:
 5. **`resolve_writable_repo` with 0, 1, and 2 writable repos.** Verify
    auto-selection, error on ambiguity, error on zero.
 
-6. **`find_vm_for_bench` and `find_bench_for_vm` with and without
+6. **`find_vm_for_jig` and `find_jig_for_vm` with and without
    symlinks.** These are thin wrappers but they drive critical logic.
 
 Then test the command modules using the `VmManager` trait:
@@ -537,7 +537,7 @@ Write the following property tests:
 
 1. **`parse_repo_flag` roundtrip property.** (Section 3.1 above)
 2. **`derive_repo_name` never-empty property.** (Section 3.1 above)
-3. **`BenchMeta` TOML roundtrip.** (Section 3.2 above)
+3. **`JigMeta` TOML roundtrip.** (Section 3.2 above)
 4. **`IntentLog` TOML roundtrip.** (Section 3.2 above)
 5. **Config resolution precedence property.** (Section 3.4 above)
 
@@ -561,9 +561,9 @@ is straightforward with hegel-rust's vec and integer generators.
 ### Priority 5: Stateful lifecycle testing (Weeks 5-6)
 
 If hegel-rust's `stateful.rs` module is functional, build a stateful
-test for the bench lifecycle:
+test for the jig lifecycle:
 
-1. Define a model: a `HashMap<String, ModelBench>` tracking expected
+1. Define a model: a `HashMap<String, ModelJig>` tracking expected
    state (exists, active/shelved, attached VM).
 2. Define operations: create, fork, destroy, shelve, attach, detach.
 3. After each operation, run `doctor` and verify zero issues.
@@ -623,12 +623,12 @@ nothing.
 ### Mistake 4: Ignoring the `#[should_panic]` trap
 
 Do not use `#[should_panic]` for error-case testing. This project
-uses `Result<(), BenchError>` throughout, which is good. Test error
+uses `Result<(), JigError>` throughout, which is good. Test error
 cases by matching on the error variant:
 ```rust
 match result {
-    Err(BenchError::BenchExists { name }) => assert_eq!(name, "test"),
-    other => panic!("expected BenchExists, got {:?}", other),
+    Err(JigError::JigExists { name }) => assert_eq!(name, "test"),
+    other => panic!("expected JigExists, got {:?}", other),
 }
 ```
 
@@ -643,22 +643,22 @@ Do not rely on test execution speed.
 
 ### Mistake 6: Testing JSON output with string matching
 
-Several integration tests use `predicate::str::contains("\"benches\"")`.
+Several integration tests use `predicate::str::contains("\"jigs\"")`.
 This is fragile. If the JSON format changes (e.g., pretty-print vs
 compact), the test breaks. Better: parse the output as JSON and assert
 on the structure:
 ```rust
 let output = cmd.output().unwrap();
 let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-assert!(json["benches"].is_array());
+assert!(json["jigs"].is_array());
 ```
 
 ### Mistake 7: Not testing error messages
 
 This project has excellent error messages with actionable suggestions
-(e.g., "To detach: bench detach {name}"). These are part of the user
+(e.g., "To detach: jig detach {name}"). These are part of the user
 interface and should be tested. But test them with structured error
-variant matching, not string matching on stderr. The `BenchError::error_kind()`
+variant matching, not string matching on stderr. The `JigError::error_kind()`
 method is exactly the right hook for this.
 
 ### Mistake 8: Writing property tests without thinking about the property

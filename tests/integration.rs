@@ -3,8 +3,8 @@ use predicates::prelude::*;
 use std::path::Path;
 use tempfile::TempDir;
 
-fn bench_cmd(root: &Path, mount_dir: &Path) -> Command {
-    let mut cmd = Command::cargo_bin("bench").unwrap();
+fn jig_cmd(root: &Path, mount_dir: &Path) -> Command {
+    let mut cmd = Command::cargo_bin("jig").unwrap();
     cmd.arg("--root")
         .arg(root)
         .arg("--mount-dir")
@@ -50,11 +50,11 @@ fn test_list_empty() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .arg("list")
         .assert()
         .success()
-        .stdout(predicate::str::contains("No benches found"));
+        .stdout(predicate::str::contains("No jigs found"));
 }
 
 #[test]
@@ -62,13 +62,13 @@ fn test_list_json_empty() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .arg("--format")
         .arg("json")
         .arg("list")
         .assert()
         .success()
-        .stdout(predicate::str::contains("\"benches\""));
+        .stdout(predicate::str::contains("\"jigs\""));
 }
 
 #[test]
@@ -76,8 +76,8 @@ fn test_destroy_nonexistent() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
-    bench_cmd(root.path(), mount.path())
-        .args(["destroy", "no-such-bench"])
+    jig_cmd(root.path(), mount.path())
+        .args(["destroy", "no-such-jig"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("not found"));
@@ -88,8 +88,8 @@ fn test_status_nonexistent() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
-    bench_cmd(root.path(), mount.path())
-        .args(["status", "no-such-bench"])
+    jig_cmd(root.path(), mount.path())
+        .args(["status", "no-such-jig"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("not found"));
@@ -100,7 +100,7 @@ fn test_doctor_clean() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .arg("doctor")
         .assert()
         .success()
@@ -112,7 +112,7 @@ fn test_doctor_json() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .arg("--format")
         .arg("json")
         .arg("doctor")
@@ -126,7 +126,7 @@ fn test_completions() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["completions", "bash"])
         .assert()
         .success();
@@ -137,7 +137,7 @@ fn test_list_state_filter_invalid() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["list", "--state", "bogus"])
         .assert()
         .failure()
@@ -149,18 +149,18 @@ fn test_create_no_repos() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
-    bench_cmd(root.path(), mount.path())
-        .args(["create", "mybench"])
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "myjig"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Created bench \"mybench\""));
+        .stdout(predicate::str::contains("Created jig \"myjig\""));
 
     // Verify it shows up in list
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .arg("list")
         .assert()
         .success()
-        .stdout(predicate::str::contains("mybench"));
+        .stdout(predicate::str::contains("myjig"));
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn test_create_no_repos_metadata() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["create", "empty-repos"])
         .assert()
         .success();
@@ -181,12 +181,12 @@ fn test_create_no_repos_metadata() {
         "metadata should have no repos entries"
     );
 
-    // Verify bench status works
-    bench_cmd(root.path(), mount.path())
+    // Verify jig status works
+    jig_cmd(root.path(), mount.path())
         .args(["status", "empty-repos"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Bench: empty-repos"));
+        .stdout(predicate::str::contains("Jig: empty-repos"));
 }
 
 #[test]
@@ -194,8 +194,8 @@ fn test_create_invalid_repo_spec() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
-    bench_cmd(root.path(), mount.path())
-        .args(["create", "mybench", "--repo", "bad-spec"])
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "myjig", "--repo", "bad-spec"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("Invalid repo spec"));
@@ -211,7 +211,7 @@ fn test_doctor_detects_orphaned_data() {
     std::fs::create_dir_all(&data_dir).unwrap();
     std::fs::create_dir_all(root.path().join("meta")).unwrap();
 
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .arg("doctor")
         .assert()
         .success()
@@ -223,8 +223,8 @@ fn test_shelve_nonexistent() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
-    bench_cmd(root.path(), mount.path())
-        .args(["shelve", "no-such-bench"])
+    jig_cmd(root.path(), mount.path())
+        .args(["shelve", "no-such-jig"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("not found"));
@@ -243,27 +243,27 @@ fn test_create_and_list() {
 
     let repo_spec = format!("{}:rw", repo.display());
 
-    // Create a bench
-    bench_cmd(root.path(), mount.path())
-        .args(["create", "my-bench", "--repo", &repo_spec])
+    // Create a jig
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "my-jig", "--repo", &repo_spec])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Created bench \"my-bench\""));
+        .stdout(predicate::str::contains("Created jig \"my-jig\""));
 
     // Verify meta and data exist
-    assert!(root.path().join("meta/my-bench.toml").exists());
-    assert!(root.path().join("data/my-bench").is_dir());
+    assert!(root.path().join("meta/my-jig.toml").exists());
+    assert!(root.path().join("data/my-jig").is_dir());
     assert!(root
         .path()
-        .join("data/my-bench/repos/writable/fixture-repo")
+        .join("data/my-jig/repos/writable/fixture-repo")
         .is_dir());
 
     // List should show it
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .arg("list")
         .assert()
         .success()
-        .stdout(predicate::str::contains("my-bench"))
+        .stdout(predicate::str::contains("my-jig"))
         .stdout(predicate::str::contains("active"));
 }
 
@@ -276,12 +276,12 @@ fn test_create_and_status() {
 
     let repo_spec = format!("{}:rw", repo.display());
 
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args([
             "create",
-            "status-bench",
+            "status-jig",
             "--description",
-            "A test bench",
+            "A test jig",
             "--repo",
             &repo_spec,
         ])
@@ -289,12 +289,12 @@ fn test_create_and_status() {
         .success();
 
     // Status should show details
-    bench_cmd(root.path(), mount.path())
-        .args(["status", "status-bench"])
+    jig_cmd(root.path(), mount.path())
+        .args(["status", "status-jig"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Bench: status-bench"))
-        .stdout(predicate::str::contains("A test bench"))
+        .stdout(predicate::str::contains("Jig: status-jig"))
+        .stdout(predicate::str::contains("A test jig"))
         .stdout(predicate::str::contains("active"))
         .stdout(predicate::str::contains("fixture-repo"));
 }
@@ -308,23 +308,23 @@ fn test_create_list_json() {
 
     let repo_spec = format!("{}:rw", repo.display());
 
-    bench_cmd(root.path(), mount.path())
-        .args(["create", "json-bench", "--repo", &repo_spec])
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "json-jig", "--repo", &repo_spec])
         .assert()
         .success();
 
     // Parse JSON output structurally (MacIver's advice: don't string-match JSON)
-    let output = bench_cmd(root.path(), mount.path())
+    let output = jig_cmd(root.path(), mount.path())
         .args(["--format", "json", "list"])
         .output()
         .unwrap();
 
     assert!(output.status.success());
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let benches = json["benches"].as_array().unwrap();
-    assert_eq!(benches.len(), 1);
-    assert_eq!(benches[0]["name"], "json-bench");
-    assert_eq!(benches[0]["state"], "active");
+    let jigs = json["jigs"].as_array().unwrap();
+    assert_eq!(jigs.len(), 1);
+    assert_eq!(jigs[0]["name"], "json-jig");
+    assert_eq!(jigs[0]["state"], "active");
 }
 
 #[test]
@@ -336,31 +336,31 @@ fn test_create_and_destroy() {
 
     let repo_spec = format!("{}:rw", repo.display());
 
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["create", "doomed", "--repo", &repo_spec])
         .assert()
         .success();
 
     // Destroy it
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["destroy", "doomed", "--force"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Destroyed bench \"doomed\""));
+        .stdout(predicate::str::contains("Destroyed jig \"doomed\""));
 
     // Verify fully removed
     assert!(!root.path().join("meta/doomed.toml").exists());
     assert!(!root.path().join("data/doomed").exists());
 
     // List should be empty
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .arg("list")
         .assert()
         .success()
-        .stdout(predicate::str::contains("No benches found"));
+        .stdout(predicate::str::contains("No jigs found"));
 
     // Doctor should report clean
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .arg("doctor")
         .assert()
         .success()
@@ -376,29 +376,29 @@ fn test_create_and_shelve() {
 
     let repo_spec = format!("{}:rw", repo.display());
 
-    bench_cmd(root.path(), mount.path())
-        .args(["create", "shelf-bench", "--repo", &repo_spec])
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "shelf-jig", "--repo", &repo_spec])
         .assert()
         .success();
 
     // Add ephemeral data to verify it gets cleared
-    let ephemeral_dir = root.path().join("data/shelf-bench/ephemeral");
+    let ephemeral_dir = root.path().join("data/shelf-jig/ephemeral");
     std::fs::write(ephemeral_dir.join("temp-file.txt"), "ephemeral data").unwrap();
 
     // Shelve
-    bench_cmd(root.path(), mount.path())
-        .args(["shelve", "shelf-bench"])
+    jig_cmd(root.path(), mount.path())
+        .args(["shelve", "shelf-jig"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Shelved bench \"shelf-bench\""));
+        .stdout(predicate::str::contains("Shelved jig \"shelf-jig\""));
 
     // Verify state is shelved (via JSON)
-    let output = bench_cmd(root.path(), mount.path())
+    let output = jig_cmd(root.path(), mount.path())
         .args(["--format", "json", "list"])
         .output()
         .unwrap();
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["benches"][0]["state"], "shelved");
+    assert_eq!(json["jigs"][0]["state"], "shelved");
 
     // Verify ephemeral data cleared
     let ephemeral_entries: Vec<_> = std::fs::read_dir(&ephemeral_dir)
@@ -407,8 +407,8 @@ fn test_create_and_shelve() {
     assert!(ephemeral_entries.is_empty());
 
     // Shelving again should error
-    bench_cmd(root.path(), mount.path())
-        .args(["shelve", "shelf-bench"])
+    jig_cmd(root.path(), mount.path())
+        .args(["shelve", "shelf-jig"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("already shelved"));
@@ -423,13 +423,13 @@ fn test_create_and_fork() {
 
     let repo_spec = format!("{}:rw", repo.display());
 
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["create", "original", "--repo", &repo_spec])
         .assert()
         .success();
 
     // Fork
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["fork", "original", "the-fork"])
         .assert()
         .success()
@@ -442,16 +442,16 @@ fn test_create_and_fork() {
     assert!(root.path().join("data/the-fork").is_dir());
 
     // Fork is independent: destroy original, fork survives
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["destroy", "original", "--force"])
         .assert()
         .success();
 
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["status", "the-fork"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Bench: the-fork"));
+        .stdout(predicate::str::contains("Jig: the-fork"));
 }
 
 #[test]
@@ -463,14 +463,14 @@ fn test_create_duplicate_name_errors() {
 
     let repo_spec = format!("{}:rw", repo.display());
 
-    bench_cmd(root.path(), mount.path())
-        .args(["create", "dup-bench", "--repo", &repo_spec])
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "dup-jig", "--repo", &repo_spec])
         .assert()
         .success();
 
     // Creating with same name should fail
-    bench_cmd(root.path(), mount.path())
-        .args(["create", "dup-bench", "--repo", &repo_spec])
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "dup-jig", "--repo", &repo_spec])
         .assert()
         .failure()
         .stderr(predicate::str::contains("already exists"));
@@ -485,37 +485,37 @@ fn test_list_state_filter() {
 
     let repo_spec = format!("{}:rw", repo.display());
 
-    // Create two benches
-    bench_cmd(root.path(), mount.path())
-        .args(["create", "active-bench", "--repo", &repo_spec])
+    // Create two jigs
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "active-jig", "--repo", &repo_spec])
         .assert()
         .success();
-    bench_cmd(root.path(), mount.path())
-        .args(["create", "shelved-bench", "--repo", &repo_spec])
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "shelved-jig", "--repo", &repo_spec])
         .assert()
         .success();
 
     // Shelve one
-    bench_cmd(root.path(), mount.path())
-        .args(["shelve", "shelved-bench"])
+    jig_cmd(root.path(), mount.path())
+        .args(["shelve", "shelved-jig"])
         .assert()
         .success();
 
     // Filter by state=active
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["list", "--state", "active"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("active-bench"))
-        .stdout(predicate::str::contains("shelved-bench").not());
+        .stdout(predicate::str::contains("active-jig"))
+        .stdout(predicate::str::contains("shelved-jig").not());
 
     // Filter by state=shelved
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["list", "--state", "shelved"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("shelved-bench"))
-        .stdout(predicate::str::contains("active-bench").not());
+        .stdout(predicate::str::contains("shelved-jig"))
+        .stdout(predicate::str::contains("active-jig").not());
 }
 
 #[test]
@@ -528,7 +528,7 @@ fn test_doctor_fix_orphaned_data() {
     std::fs::create_dir_all(root.path().join("meta")).unwrap();
 
     // Doctor without --fix should report but not remove
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .arg("doctor")
         .assert()
         .success()
@@ -537,7 +537,7 @@ fn test_doctor_fix_orphaned_data() {
     assert!(root.path().join("data/orphan").exists());
 
     // Doctor --fix should move to .trash
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["doctor", "--fix"])
         .assert()
         .success()
@@ -552,14 +552,14 @@ fn test_doctor_fix_orphaned_meta() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
-    // Create orphaned meta file (valid TOML that parses as BenchMeta)
+    // Create orphaned meta file (valid TOML that parses as JigMeta)
     std::fs::create_dir_all(root.path().join("meta")).unwrap();
     std::fs::create_dir_all(root.path().join("data")).unwrap();
     std::fs::write(
         root.path().join("meta/orphan.toml"),
         r#"schema = 1
 
-[bench]
+[jig]
 name = "orphan"
 state = "active"
 created = "2024-01-01T00:00:00Z"
@@ -573,7 +573,7 @@ writable = true
     .unwrap();
 
     // Doctor --fix should remove orphaned meta
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["doctor", "--fix"])
         .assert()
         .success()
@@ -592,25 +592,25 @@ fn test_full_lifecycle_create_shelve_destroy() {
     let repo_spec = format!("{}:rw", repo.display());
 
     // Create
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["create", "lifecycle", "--repo", &repo_spec])
         .assert()
         .success();
 
     // Shelve
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .args(["shelve", "lifecycle"])
         .assert()
         .success();
 
-    // Destroy (shelved benches can be destroyed)
-    bench_cmd(root.path(), mount.path())
+    // Destroy (shelved jigs can be destroyed)
+    jig_cmd(root.path(), mount.path())
         .args(["destroy", "lifecycle", "--force"])
         .assert()
         .success();
 
     // Clean state
-    bench_cmd(root.path(), mount.path())
+    jig_cmd(root.path(), mount.path())
         .arg("doctor")
         .assert()
         .success()

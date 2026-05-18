@@ -1,9 +1,9 @@
-use bench::cli::{Cli, Command};
-use bench::commands;
-use bench::config;
-use bench::error::{self, EXIT_ERROR, EXIT_OK};
-use bench::intent;
-use bench::logging;
+use jig::cli::{Cli, Command};
+use jig::commands;
+use jig::config;
+use jig::error::{self, EXIT_ERROR, EXIT_OK};
+use jig::intent;
+use jig::logging;
 
 use clap::Parser;
 
@@ -93,11 +93,11 @@ fn main() {
         ),
         Command::Status { name } => commands::status::run(&config, &name, &cli.format),
         Command::Attach {
-            bench_name,
+            jig_name,
             vm_name,
-        } => commands::attach::run(&config, &bench_name, &vm_name, &cli.format),
-        Command::Detach { bench_name, vm } => {
-            commands::detach::run(&config, &bench_name, vm.as_deref(), &cli.format)
+        } => commands::attach::run(&config, &jig_name, &vm_name, &cli.format),
+        Command::Detach { jig_name, vm } => {
+            commands::detach::run(&config, &jig_name, vm.as_deref(), &cli.format)
         }
         Command::Shelve { name } => commands::shelve::run(&config, &name, &cli.format),
         Command::Merge {
@@ -133,16 +133,16 @@ fn main() {
     }
 }
 
-fn ensure_root_dirs(config: &config::Config) -> Result<(), error::BenchError> {
-    std::fs::create_dir_all(&config.root).map_err(|e| error::BenchError::Io {
+fn ensure_root_dirs(config: &config::Config) -> Result<(), error::JigError> {
+    std::fs::create_dir_all(&config.root).map_err(|e| error::JigError::Io {
         context: format!("creating root directory {}", config.root.display()),
         source: e,
     })?;
-    std::fs::create_dir_all(config.root.join("meta")).map_err(|e| error::BenchError::Io {
+    std::fs::create_dir_all(config.root.join("meta")).map_err(|e| error::JigError::Io {
         context: "creating meta directory".to_string(),
         source: e,
     })?;
-    std::fs::create_dir_all(config.root.join("data")).map_err(|e| error::BenchError::Io {
+    std::fs::create_dir_all(config.root.join("data")).map_err(|e| error::JigError::Io {
         context: "creating data directory".to_string(),
         source: e,
     })?;

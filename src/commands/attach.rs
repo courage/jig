@@ -2,26 +2,26 @@ use crate::cli::OutputFormat;
 use crate::commands::helpers;
 use crate::commands::CommandOutput;
 use crate::config::Config;
-use crate::error::BenchError;
+use crate::error::JigError;
 use crate::exec::VmManager;
 use crate::intent::{AttachPhase, IntentLog, Operation};
 use crate::lock::{self, FileLock};
-use crate::types::{BenchPaths, BenchState};
+use crate::types::{JigPaths, JigState};
 use chrono::Utc;
 
 struct AttachOutput {
-    bench: String,
+    jig: String,
     vm: String,
 }
 
 impl CommandOutput for AttachOutput {
     fn print_human(&self) {
-        println!("Attached VM \"{}\" to bench \"{}\"", self.vm, self.bench);
+        println!("Attached VM \"{}\" to jig \"{}\"", self.vm, self.jig);
     }
 
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
-            "bench": self.bench,
+            "jig": self.jig,
             "vm": self.vm,
             "attached": true,
         })
@@ -30,60 +30,60 @@ impl CommandOutput for AttachOutput {
 
 pub fn run(
     config: &Config,
-    bench_name: &str,
+    jig_name: &str,
     vm_name: &str,
     format: &OutputFormat,
-) -> Result<(), BenchError> {
-    run_with_vm_manager(config, bench_name, vm_name, &crate::exec::SystemdVmManager, format)
+) -> Result<(), JigError> {
+    run_with_vm_manager(config, jig_name, vm_name, &crate::exec::SystemdVmManager, format)
 }
 
 pub fn run_with_vm_manager(
     config: &Config,
-    bench_name: &str,
+    jig_name: &str,
     vm_name: &str,
     vm_mgr: &dyn VmManager,
     format: &OutputFormat,
-) -> Result<(), BenchError> {
+) -> Result<(), JigError> {
     // 1. Acquire global lock
-    std::fs::create_dir_all(&config.root).map_err(|e| BenchError::Io {
+    std::fs::create_dir_all(&config.root).map_err(|e| JigError::Io {
         context: "creating root directory".to_string(),
         source: e,
     })?;
     let global_lock_path = lock::global_lock_path(&config.root);
     let _global_lock = FileLock::try_acquire(&global_lock_path)?;
 
-    // 2. Acquire per-bench lock
-    let bench_lock_path = lock::bench_lock_path(&config.root, bench_name);
-    std::fs::create_dir_all(bench_lock_path.parent().unwrap()).map_err(|e| BenchError::Io {
+    // 2. Acquire per-jig lock
+    let jig_lock_path = lock::jig_lock_path(&config.root, jig_name);
+    std::fs::create_dir_all(jig_lock_path.parent().unwrap()).map_err(|e| JigError::Io {
         context: "creating meta directory".to_string(),
         source: e,
     })?;
-    let _bench_lock = FileLock::try_acquire(&bench_lock_path)?;
+    let _jig_lock = FileLock::try_acquire(&jig_lock_path)?;
 
     // 3. Read meta. If shelved, activate.
-    let mut meta = helpers::read_meta(&config.root, bench_name)?;
-    if meta.bench.state == BenchState::Shelved {
-        meta.bench.state = BenchState::Active;
-        meta.bench.last_active = Some(Utc::now());
-        helpers::write_meta(&config.root, bench_name, &meta)?;
-        tracing::info!(bench = bench_name, "activated shelved bench for attachment");
+    let mut meta = helpers::read_meta(&config.root, jig_name)?;
+    if meta.jig.state == JigState::Shelved {
+        meta.jig.state = JigState::Active;
+        meta.jig.last_active = Some(Utc::now());
+        helpers::write_meta(&config.root, jig_name, &meta)?;
+        tracing::info!(jig = jig_name, "activated shelved jig for attachment");
     }
 
-    // 4. Check VM not attached to another bench
-    if let Some(existing_bench) = helpers::find_bench_for_vm(config, vm_name)? {
-        if existing_bench != bench_name {
-            return Err(BenchError::VmAlreadyAttached {
+    // 4. Check VM not attached to another jig
+    if let Some(existing_jig) = helpers::find_jig_for_vm(config, vm_name)? {
+        if existing_jig != jig_name {
+            return Err(JigError::VmAlreadyAttached {
                 vm: vm_name.to_string(),
-                bench: existing_bench,
+                jig: existing_jig,
             });
         }
     }
 
-    // 5. Check bench not already attached to another VM
-    if let Some(existing_vm) = helpers::find_vm_for_bench(config, bench_name)? {
+    // 5. Check jig not already attached to another VM
+    if let Some(existing_vm) = helpers::find_vm_for_jig(config, jig_name)? {
         if existing_vm != vm_name {
-            return Err(BenchError::BenchAlreadyHasVm {
-                name: bench_name.to_string(),
+            return Err(JigError::JigAlreadyHasVm {
+                name: jig_name.to_string(),
                 vm: existing_vm,
             });
         }
@@ -94,7 +94,7 @@ pub fn run_with_vm_manager(
         &config.root,
         &IntentLog {
             operation: Operation::Attach {
-                bench: bench_name.to_string(),
+                jig: jig_name.to_string(),
                 vm: vm_name.to_string(),
                 phase: AttachPhase::SymlinkUpdated,
             },
@@ -107,14 +107,14 @@ pub fn run_with_vm_manager(
     let _ = vm_mgr.stop(vm_name);
 
     // 8. Create symlink
-    let paths = BenchPaths::new(&config.root, bench_name);
+    let paths = JigPaths::new(&config.root, jig_name);
     {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&config.mount_dir)
-            .map_err(|e| BenchError::Io {
+            .map_err(|e| JigError::Io {
                 context: format!("creating mount directory {}", config.mount_dir.display()),
                 source: e,
             })?;
@@ -136,10 +136,10 @@ pub fn run_with_vm_manager(
     // 11. Clear intent
     crate::intent::clear_intent(&intent_path)?;
 
-    tracing::info!(bench = bench_name, vm = vm_name, "VM attached to bench");
+    tracing::info!(jig = jig_name, vm = vm_name, "VM attached to jig");
 
     let output = AttachOutput {
-        bench: bench_name.to_string(),
+        jig: jig_name.to_string(),
         vm: vm_name.to_string(),
     };
     output.print(format);
@@ -152,17 +152,17 @@ mod tests {
     use crate::cli::OutputFormat;
     use crate::commands::helpers;
     use crate::exec::test_support::TestVmManager;
-    use crate::types::{BenchInfo, BenchMeta, BenchPaths, BenchState, RepoSpec, CURRENT_SCHEMA};
+    use crate::types::{JigInfo, JigMeta, JigPaths, JigState, RepoSpec, CURRENT_SCHEMA};
     use chrono::Utc;
     use tempfile::TempDir;
 
-    /// Set up a bench on disk that attach can operate on.
-    fn setup_bench(root: &std::path::Path, name: &str, state: BenchState) {
-        let paths = BenchPaths::new(root, name);
+    /// Set up a jig on disk that attach can operate on.
+    fn setup_jig(root: &std::path::Path, name: &str, state: JigState) {
+        let paths = JigPaths::new(root, name);
         paths.create_dirs().unwrap();
-        let meta = BenchMeta {
+        let meta = JigMeta {
             schema: CURRENT_SCHEMA,
-            bench: BenchInfo {
+            jig: JigInfo {
                 name: name.to_string(),
                 description: None,
                 state,
@@ -190,11 +190,11 @@ mod tests {
             root: root.clone(),
             mount_dir: mount.clone(),
         };
-        setup_bench(&root, "test-bench", BenchState::Active);
+        setup_jig(&root, "test-jig", JigState::Active);
 
         let vm_mgr = TestVmManager::new();
 
-        run_with_vm_manager(&config, "test-bench", "vm-1", &vm_mgr, &OutputFormat::Human)
+        run_with_vm_manager(&config, "test-jig", "vm-1", &vm_mgr, &OutputFormat::Human)
             .unwrap();
 
         // Verify symlink created
@@ -202,7 +202,7 @@ mod tests {
         assert!(link.is_symlink());
         assert_eq!(
             std::fs::read_link(&link).unwrap(),
-            root.join("data/test-bench")
+            root.join("data/test-jig")
         );
 
         // Verify VM was stopped then started
@@ -216,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn test_attach_activates_shelved_bench() {
+    fn test_attach_activates_shelved_jig() {
         let dir = TempDir::new().unwrap();
         let root = dir.path().join("root");
         let mount = dir.path().join("mount");
@@ -226,12 +226,12 @@ mod tests {
             root: root.clone(),
             mount_dir: mount.clone(),
         };
-        setup_bench(&root, "shelved-bench", BenchState::Shelved);
+        setup_jig(&root, "shelved-jig", JigState::Shelved);
 
         let vm_mgr = TestVmManager::new();
         run_with_vm_manager(
             &config,
-            "shelved-bench",
+            "shelved-jig",
             "vm-1",
             &vm_mgr,
             &OutputFormat::Human,
@@ -239,8 +239,8 @@ mod tests {
         .unwrap();
 
         // Verify state changed to Active
-        let meta = helpers::read_meta(&root, "shelved-bench").unwrap();
-        assert_eq!(meta.bench.state, BenchState::Active);
+        let meta = helpers::read_meta(&root, "shelved-jig").unwrap();
+        assert_eq!(meta.jig.state, JigState::Active);
     }
 
     #[test]
@@ -256,17 +256,17 @@ mod tests {
             mount_dir: mount.clone(),
         };
 
-        setup_bench(&root, "bench-a", BenchState::Active);
-        setup_bench(&root, "bench-b", BenchState::Active);
+        setup_jig(&root, "jig-a", JigState::Active);
+        setup_jig(&root, "jig-b", JigState::Active);
 
-        // Simulate vm-1 already attached to bench-a
-        std::os::unix::fs::symlink(root.join("data/bench-a"), mount.join("vm-1")).unwrap();
+        // Simulate vm-1 already attached to jig-a
+        std::os::unix::fs::symlink(root.join("data/jig-a"), mount.join("vm-1")).unwrap();
 
         let vm_mgr = TestVmManager::new();
-        match run_with_vm_manager(&config, "bench-b", "vm-1", &vm_mgr, &OutputFormat::Human) {
-            Err(BenchError::VmAlreadyAttached { vm, bench }) => {
+        match run_with_vm_manager(&config, "jig-b", "vm-1", &vm_mgr, &OutputFormat::Human) {
+            Err(JigError::VmAlreadyAttached { vm, jig }) => {
                 assert_eq!(vm, "vm-1");
-                assert_eq!(bench, "bench-a");
+                assert_eq!(jig, "jig-a");
             }
             other => panic!("expected VmAlreadyAttached, got {:?}", other),
         }
@@ -283,14 +283,14 @@ mod tests {
             root: root.clone(),
             mount_dir: mount.clone(),
         };
-        setup_bench(&root, "fail-bench", BenchState::Active);
+        setup_jig(&root, "fail-jig", JigState::Active);
 
         let vm_mgr = TestVmManager::new();
         *vm_mgr.fail_start.borrow_mut() = Some("vm-fail".to_string());
 
         let result = run_with_vm_manager(
             &config,
-            "fail-bench",
+            "fail-jig",
             "vm-fail",
             &vm_mgr,
             &OutputFormat::Human,

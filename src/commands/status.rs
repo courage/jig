@@ -2,8 +2,8 @@ use crate::cli::OutputFormat;
 use crate::commands::helpers;
 use crate::commands::CommandOutput;
 use crate::config::Config;
-use crate::error::BenchError;
-use crate::types::BenchPaths;
+use crate::error::JigError;
+use crate::types::JigPaths;
 
 struct StatusOutput {
     name: String,
@@ -28,7 +28,7 @@ struct RepoStatus {
 
 impl CommandOutput for StatusOutput {
     fn print_human(&self) {
-        println!("Bench: {}", self.name);
+        println!("Jig: {}", self.name);
         if let Some(ref desc) = self.description {
             println!("  Description: {desc}");
         }
@@ -91,12 +91,12 @@ impl CommandOutput for StatusOutput {
     }
 }
 
-pub fn run(config: &Config, name: &str, format: &OutputFormat) -> Result<(), BenchError> {
+pub fn run(config: &Config, name: &str, format: &OutputFormat) -> Result<(), JigError> {
     let meta = helpers::read_meta(&config.root, name)?;
-    let paths = BenchPaths::new(&config.root, name);
+    let paths = JigPaths::new(&config.root, name);
 
     // Check VM attachment
-    let vm = helpers::find_vm_for_bench(config, name)?;
+    let vm = helpers::find_vm_for_jig(config, name)?;
     let (vm_stale, vm_failed) = if let Some(ref vm_name) = vm {
         match crate::exec::systemctl::vm_state(vm_name) {
             Ok(crate::exec::VmState::Active) => (false, false),
@@ -131,16 +131,16 @@ pub fn run(config: &Config, name: &str, format: &OutputFormat) -> Result<(), Ben
     let disk_usage = compute_disk_usage(&paths.data_dir);
 
     let output = StatusOutput {
-        name: meta.bench.name.clone(),
-        description: meta.bench.description.clone(),
-        state: meta.bench.state.to_string(),
-        created: meta.bench.created.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+        name: meta.jig.name.clone(),
+        description: meta.jig.description.clone(),
+        state: meta.jig.state.to_string(),
+        created: meta.jig.created.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
         last_active: meta
-            .bench
+            .jig
             .last_active
             .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string()),
         last_merged: meta
-            .bench
+            .jig
             .last_merged
             .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string()),
         vm,

@@ -1,7 +1,7 @@
-# Design Review: Three-Tool Bench Split
+# Design Review: Three-Tool Jig Split
 
 **Reviewer**: Mitchell Hashimoto
-**Document**: 3-tools/DESIGN.md (three-tool bench split)
+**Document**: 3-tools/DESIGN.md (three-tool jig split)
 **Date**: 2026-05-18
 
 ---
@@ -31,10 +31,10 @@ boundaries are just as clean. Git ships as one binary because the user's
 mental model is "I'm working with git," not "I'm managing refs" or "I'm
 manipulating objects."
 
-The user's mental model here is "I'm working with benches." When they want to
-create a bench and attach a VM, that's one conceptual action. When they want
-to check on their benches, that's part of the same workflow. Forcing them to
-remember which binary handles which part of "working with benches" is a tax
+The user's mental model here is "I'm working with jigs." When they want to
+create a jig and attach a VM, that's one conceptual action. When they want
+to check on their jigs, that's part of the same workflow. Forcing them to
+remember which binary handles which part of "working with jigs" is a tax
 on every interaction.
 
 The failure isolation argument is the strongest one. A bug in merge code
@@ -48,16 +48,16 @@ but it's an unusual situation for a CLI tool that runs on one machine.
 
 ## Discoverability is the killer problem
 
-Here's the scenario I keep coming back to. A new user installs `bench`. They
-run `bench --help`. They see create, fork, destroy, shelve, activate, merge,
+Here's the scenario I keep coming back to. A new user installs `jig`. They
+run `jig --help`. They see create, fork, destroy, shelve, activate, merge,
 sync. They do not see list, status, attach, or detach.
 
-They want to see their benches. They type `bench list`. It doesn't exist.
-They type `bench ls`. Nothing. They type `bench --help` again, read more
+They want to see their jigs. They type `jig list`. It doesn't exist.
+They type `jig ls`. Nothing. They type `jig --help` again, read more
 carefully. Nothing about listing. They wonder if the tool is broken.
 
-Eventually someone tells them about `bench-index`. They install it. They type
-`bench-index list`. It works. They think: "Why wasn't that just `bench list`?"
+Eventually someone tells them about `jig-index`. They install it. They type
+`jig-index list`. It works. They think: "Why wasn't that just `jig list`?"
 
 This is not hypothetical. I've watched this exact failure mode play out with
 multi-binary systems. Consul and Consul Template were separate tools because
@@ -66,29 +66,29 @@ constantly asked why template rendering wasn't just a Consul subcommand. We
 eventually added `consul watch` and `consul template` as built-in alternatives
 because the discoverability cost was too high.
 
-The spec says users "learn the tools incrementally: bench-index for monitoring,
-bench for lifecycle, vm-attach when they need VMs." This is backwards. Users
+The spec says users "learn the tools incrementally: jig-index for monitoring,
+jig for lifecycle, vm-attach when they need VMs." This is backwards. Users
 don't learn tools incrementally by binary. They learn workflows. The first
-workflow is: create a bench, attach a VM, check status. That workflow
+workflow is: create a jig, attach a VM, check status. That workflow
 touches all three binaries. The user must know about all three tools from
 minute one.
 
 ### The naming makes it worse
 
-`bench`, `bench-index`, `vm-attach`. These names come from three different
+`jig`, `jig-index`, `vm-attach`. These names come from three different
 naming conventions:
 
-- `bench` is the noun (the thing you're managing)
-- `bench-index` is noun-verb (bench + index, where "index" describes what it does)
-- `vm-attach` is noun-verb (VM + attach, where the noun isn't even "bench")
+- `jig` is the noun (the thing you're managing)
+- `jig-index` is noun-verb (jig + index, where "index" describes what it does)
+- `vm-attach` is noun-verb (VM + attach, where the noun isn't even "jig")
 
-A user who knows about `bench` has no reason to guess that `bench-index`
-exists. The prefix overlap helps a little -- tab completion on `bench` might
-show `bench-index` -- but `vm-attach` is in a completely different namespace.
-There's nothing connecting it to the bench ecosystem.
+A user who knows about `jig` has no reason to guess that `jig-index`
+exists. The prefix overlap helps a little -- tab completion on `jig` might
+show `jig-index` -- but `vm-attach` is in a completely different namespace.
+There's nothing connecting it to the jig ecosystem.
 
 If you're going to have multiple binaries, they need a shared prefix:
-`bench`, `bench-index`, `bench-vm`. At minimum. But even then, the user has
+`jig`, `jig-index`, `jig-vm`. At minimum. But even then, the user has
 to know to type the prefix and tab to discover the others.
 
 Compare to how Terraform handles providers. Providers are separate binaries,
@@ -101,41 +101,41 @@ aware of the decomposition.
 
 The spec raises the single-binary question in the open questions section. I'll
 give you my direct answer: **ship one binary with subcommands.** Not busybox
-style. Just `bench` with all the commands.
+style. Just `jig` with all the commands.
 
 Here's why.
 
 Busybox-style dispatch (one binary, behavior determined by argv[0]) solves
 the deployment problem (one artifact to install) but not the discoverability
-problem. The user still has to know that `bench-index` and `vm-attach` are
+problem. The user still has to know that `jig-index` and `vm-attach` are
 valid names for the binary. You'd need symlinks or aliases, and those have to
-be set up somehow. The user types `bench-index` and gets "command not found"
+be set up somehow. The user types `jig-index` and gets "command not found"
 because the symlink wasn't created. Now you're debugging PATH issues instead
 of using the tool.
 
-A single binary with `bench list`, `bench status`, `bench attach`, `bench
-detach` alongside `bench create`, `bench merge`, etc. gives you:
+A single binary with `jig list`, `jig status`, `jig attach`, `jig
+detach` alongside `jig create`, `jig merge`, etc. gives you:
 
 1. **One `--help` to rule them all.** The user sees every command. Use clap's
    `help_heading` to group them, which was my original recommendation:
 
    ```
    Lifecycle:
-     create        Create a new bench
-     fork          Duplicate a bench (reflink copy)
-     destroy       Permanently delete a bench
-     shelve        Shelve a bench (clears ephemeral/)
-     activate      Activate a shelved bench
+     create        Create a new jig
+     fork          Duplicate a jig (reflink copy)
+     destroy       Permanently delete a jig
+     shelve        Shelve a jig (clears ephemeral/)
+     activate      Activate a shelved jig
      merge         Rebase workspace changes into source repo
-     sync          Pull upstream changes into bench repo copy
+     sync          Pull upstream changes into jig repo copy
 
    Inspection:
-     list          List benches with state and VM attachment
-     status        Show detailed bench status and repo paths
+     list          List jigs with state and VM attachment
+     status        Show detailed jig status and repo paths
 
    VM:
-     attach        Attach a VM to a bench
-     detach        Detach VM from a bench
+     attach        Attach a VM to a jig
+     detach        Detach VM from a jig
    ```
 
    Eleven commands, three groups. Every command visible. The grouping
@@ -146,49 +146,49 @@ detach` alongside `bench create`, `bench merge`, etc. gives you:
    to install. The spec handwaves this with "each tool provides its own via
    `clap_complete`." That means the user runs three setup commands. Or you
    provide an install script that registers all three. Either way, it's
-   friction. One binary means one `bench completions bash >> ~/.bashrc` and
+   friction. One binary means one `jig completions bash >> ~/.bashrc` and
    you're done.
 
 3. **One thing to install, update, and reason about.** When you ship three
-   binaries, you have version skew. What happens when `bench` is at v1.2 and
+   binaries, you have version skew. What happens when `jig` is at v1.2 and
    `vm-attach` is at v1.1? The metadata format is the same, but does v1.1
-   vm-attach understand the lock file changes in v1.2 bench? You can version
+   vm-attach understand the lock file changes in v1.2 jig? You can version
    them together (ship as a single package), but then why are they separate
    binaries?
 
-4. **Internal module boundaries are sufficient.** You can have `bench::lifecycle`,
-   `bench::index`, and `bench::vm` as separate Rust modules (or even
+4. **Internal module boundaries are sufficient.** You can have `jig::lifecycle`,
+   `jig::index`, and `jig::vm` as separate Rust modules (or even
    separate crates in a workspace) with enforced boundaries. The `index`
    module never calls filesystem write functions. The `vm` module never
    imports jj-related code. Compile-time enforcement of the same boundaries
    you're trying to get through binary separation, without the UX cost.
 
-The spec's argument about "bench-index could run as a long-lived daemon" is a
+The spec's argument about "jig-index could run as a long-lived daemon" is a
 future hypothetical. If and when you build a daemon, that daemon can be a
-separate binary called `bench-daemon` or `benchd`. Don't pay the UX tax now
+separate binary called `jig-daemon` or `jigd`. Don't pay the UX tax now
 for a feature that may never ship. YAGNI applies to tool decomposition just
 as much as it applies to code.
 
-## `bench activate` is the right call, but it reveals a deeper issue
+## `jig activate` is the right call, but it reveals a deeper issue
 
-The spec recommends Option A: vm-attach refuses to bind to a shelved bench,
+The spec recommends Option A: vm-attach refuses to bind to a shelved jig,
 and the user must explicitly activate first. This is the correct choice given
 the three-tool split. But notice what happened: the split forced you to add a
-command (`bench activate`) that didn't exist before, purely to work around the
+command (`jig activate`) that didn't exist before, purely to work around the
 fact that one tool can't write another tool's data. The original design had
 implicit activation on attach. That was good UX. The split made it worse.
 
-With a single binary, `bench attach` reads the metadata, sees the bench is
+With a single binary, `jig attach` reads the metadata, sees the jig is
 shelved, activates it (writing metadata), then creates the symlink and starts
 the VM. One command, one conceptual action. The user's intent is "give me a
-VM on this bench." The tool figures out the intermediate steps.
+VM on this jig." The tool figures out the intermediate steps.
 
 With three tools, the user must know the prerequisite graph: activate before
 bind. This is exactly the kind of ceremony that makes tools feel bureaucratic
 instead of helpful. It's the difference between a tool that works with you
 and a tool that makes you work for it.
 
-If you insist on three binaries, then vm-attach should shell out to `bench
+If you insist on three binaries, then vm-attach should shell out to `jig
 activate` (Option B). Yes, it creates a runtime dependency. But the
 alternative is making every user memorize a prerequisite sequence for a
 common operation. Runtime coupling between cooperating tools is far less
@@ -199,20 +199,20 @@ that you had to add a command and choose between "worse UX" and "runtime
 dependency between tools" is a design smell. It means the decomposition
 boundary is in the wrong place.
 
-## Does bench-index need to exist at all?
+## Does jig-index need to exist at all?
 
-Let me ask directly: what does the user gain from `bench-index` being
+Let me ask directly: what does the user gain from `jig-index` being
 separate?
 
 The spec lists four benefits:
 
 1. **No lock contention.** This is an implementation detail. In a single
-   binary, `bench list` simply doesn't acquire a lock. Read-only commands
+   binary, `jig list` simply doesn't acquire a lock. Read-only commands
    don't need locks regardless of which binary they're in. The lock discipline
    is per-command, not per-binary.
 
 2. **Independent evolution.** This is speculative. You might build a daemon.
-   You might build full-text search. You might not. Right now, `bench-index`
+   You might build full-text search. You might not. Right now, `jig-index`
    has two commands: list and status. Extracting two commands into a separate
    binary because you might add more later is premature decomposition.
 
@@ -221,17 +221,17 @@ The spec lists four benefits:
    doesn't exist.
 
 4. **Safety.** "A tool that cannot write cannot corrupt" is a nice property,
-   but `bench list` and `bench status` are read-only by specification, not
+   but `jig list` and `jig status` are read-only by specification, not
    by binary boundary. You can enforce this with code review, testing, and
    Rust's type system (pass `&Path` not `&mut File`). The compiler is a
    better enforcement mechanism than process isolation for this.
 
 None of these benefits require a separate binary. All of them can be achieved
 with module-level discipline in a single codebase. Meanwhile, the cost is
-real: the user has to know that `bench list` doesn't exist and `bench-index
+real: the user has to know that `jig list` doesn't exist and `jig-index
 list` does. That's a papercut on every single session.
 
-`bench list` and `bench status` are the two most frequently used commands in
+`jig list` and `jig status` are the two most frequently used commands in
 the system. The spec says so: "Inspection is the most frequently used
 operation." Making the most frequently used operations require a different
 binary name than all the other operations is actively hostile to ergonomics.
@@ -243,46 +243,46 @@ translated to what the user actually types:
 
 ```
 # Start a new workstream
-bench create my-feature --repo /path/to/repo:rw --prompt task.md
+jig create my-feature --repo /path/to/repo:rw --prompt task.md
 vm-attach bind my-feature vm-1
 
 # Check progress (multiple times during the day)
-bench-index list --verbose
-bench-index status my-feature
+jig-index list --verbose
+jig-index status my-feature
 
 # Merge and clean up
-bench merge my-feature
+jig merge my-feature
 vm-attach unbind my-feature
-bench destroy my-feature
+jig destroy my-feature
 ```
 
-Count the cognitive context switches. The user types `bench`, then
-`vm-attach`, then `bench-index` (twice), then `bench`, then `vm-attach`,
-then `bench`. Seven commands, three binary names, four context switches
+Count the cognitive context switches. The user types `jig`, then
+`vm-attach`, then `jig-index` (twice), then `jig`, then `vm-attach`,
+then `jig`. Seven commands, three binary names, four context switches
 between binaries.
 
 Now the same workflow with a single binary:
 
 ```
-bench create my-feature --repo /path/to/repo:rw --prompt task.md
-bench attach my-feature vm-1
+jig create my-feature --repo /path/to/repo:rw --prompt task.md
+jig attach my-feature vm-1
 
-bench list --verbose
-bench status my-feature
+jig list --verbose
+jig status my-feature
 
-bench merge my-feature
-bench detach my-feature
-bench destroy my-feature
+jig merge my-feature
+jig detach my-feature
+jig destroy my-feature
 ```
 
 Seven commands, one binary name, zero context switches. Every command starts
-with `bench`. Muscle memory builds on the consistent prefix. Shell history
-search with `ctrl-r bench` finds everything.
+with `jig`. Muscle memory builds on the consistent prefix. Shell history
+search with `ctrl-r jig` finds everything.
 
-Also notice: `vm-attach bind` is two words for what was `bench attach` in the
-original design. And `vm-attach unbind` versus `bench detach`. The original
-names were better. They were bench-centric ("attach a VM to this bench") not
-VM-centric ("bind this VM to something"). The user thinks in benches, not VMs.
+Also notice: `vm-attach bind` is two words for what was `jig attach` in the
+original design. And `vm-attach unbind` versus `jig detach`. The original
+names were better. They were jig-centric ("attach a VM to this jig") not
+VM-centric ("bind this VM to something"). The user thinks in jigs, not VMs.
 The command vocabulary should reflect the user's mental model.
 
 ## Dry-run and preview -- still relevant
@@ -293,7 +293,7 @@ inherits this.
 
 But I notice that the three-tool split introduces a new destructive operation
 pattern: the multi-step "merge then unbind then destroy" sequence. In the
-monolith, you could potentially add `bench merge --then-destroy` or similar
+monolith, you could potentially add `jig merge --then-destroy` or similar
 convenience flags. With three tools, composing destructive operations across
 binaries requires scripting. The tools can't offer combined "preview the full
 teardown sequence" because they don't know about each other.
@@ -325,36 +325,36 @@ and modularity doesn't require binary separation.
 
 If you go ahead with three tools despite this feedback, here's what I'd fix:
 
-1. **Rename vm-attach to bench-vm.** The shared `bench-` prefix is essential
-   for discoverability. `bench<tab>` should show all three tools.
+1. **Rename vm-attach to jig-vm.** The shared `jig-` prefix is essential
+   for discoverability. `jig<tab>` should show all three tools.
 
-2. **Keep list and status in the main bench tool.** Move them from bench-index
-   back to bench. They're the most-used commands. If bench-index wants to
+2. **Keep list and status in the main jig tool.** Move them from jig-index
+   back to jig. They're the most-used commands. If jig-index wants to
    exist as an additional tool with extended features (daemon mode, search,
-   indexing), fine, but `bench list` and `bench status` must work.
+   indexing), fine, but `jig list` and `jig status` must work.
 
-3. **Option B for activation.** Have vm-attach (or bench-vm) call `bench
-   activate` when binding to a shelved bench. Do not make the user type two
+3. **Option B for activation.** Have vm-attach (or jig-vm) call `jig
+   activate` when binding to a shelved jig. Do not make the user type two
    commands for one intent.
 
 4. **Single package, version-locked.** Ship all three binaries in one
    package. Same version. Test them together. If they can't be installed
    independently, then what are you gaining from the binary separation?
 
-5. **`bench` help should mention the other tools.** If the user types `bench
+5. **`jig` help should mention the other tools.** If the user types `jig
    --help`, it should include a "Related tools" section at the bottom:
 
    ```
    Related tools:
-     bench-index   Query and inspect bench state (read-only)
-     bench-vm      Manage VM-to-bench attachment
+     jig-index   Query and inspect jig state (read-only)
+     jig-vm      Manage VM-to-jig attachment
    ```
 
    This partially mitigates the discoverability problem, though it's a
    band-aid on a wound that shouldn't exist.
 
-6. **Single completion registration.** Provide a `bench completions <shell>`
-   command that emits completions for all three tools, not just bench itself.
+6. **Single completion registration.** Provide a `jig completions <shell>`
+   command that emits completions for all three tools, not just jig itself.
    The user should not need to know about the other tools to get completions
    working.
 
@@ -368,10 +368,10 @@ bugs. This table should exist regardless of whether you ship one binary or
 three. It's a module boundary contract, and those are valuable even without
 process isolation.
 
-**Lock scope clarity improved.** The original design mixed per-bench and
+**Lock scope clarity improved.** The original design mixed per-jig and
 global locks within one tool, which was underspecified. This spec makes lock
-ownership explicit: bench holds per-bench locks, vm-attach holds the global
-lock, bench-index holds no locks. This is cleaner. But again, this is an
+ownership explicit: jig holds per-jig locks, vm-attach holds the global
+lock, jig-index holds no locks. This is cleaner. But again, this is an
 internal architecture decision that doesn't require binary separation.
 
 **The "what X does NOT do" sections are valuable.** Every tool has a negative
@@ -396,7 +396,7 @@ trades implementation elegance for user friction. The most common operations
 (list, status, attach, detach) are scattered across three binaries. The most
 common workflow (create, attach, check, merge, detach, destroy) requires
 context-switching between all three. A new command had to be invented
-(`bench activate`) solely to work around the split.
+(`jig activate`) solely to work around the split.
 
 Build one binary. Structure it internally as three modules. Group the
 commands in help output. Enforce the ownership boundaries through Rust's

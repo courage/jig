@@ -28,5 +28,5 @@ The `code-review/` and `reviews/` directories contain feedback written from the 
 
 - `jj` (Jujutsu) is used for version control alongside git.
 - Nix flake (`flake.nix`) manages the dev environment.
-- Error handling uses a single `BenchError` enum in `src/error.rs` — add variants there, don't use ad-hoc error types.
+- Error handling uses a single `JigError` enum in `src/error.rs` — add variants there, don't use ad-hoc error types.
 - Filesystem operations that need crash safety go through intent logs (`src/intent.rs`) and rollback guards (`src/fs.rs`).

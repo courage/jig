@@ -2,10 +2,10 @@ use crate::cli::OutputFormat;
 use crate::commands::helpers;
 use crate::commands::CommandOutput;
 use crate::config::Config;
-use crate::error::BenchError;
+use crate::error::JigError;
 use crate::fs::RollbackGuard;
 use crate::types::{
-    parse_repo_flag, derive_repo_name, BenchInfo, BenchMeta, BenchPaths, BenchState, RepoSpec,
+    parse_repo_flag, derive_repo_name, JigInfo, JigMeta, JigPaths, JigState, RepoSpec,
     CURRENT_SCHEMA,
 };
 use chrono::Utc;
@@ -21,7 +21,7 @@ struct CreateOutput {
 
 impl CommandOutput for CreateOutput {
     fn print_human(&self) {
-        println!("Created bench \"{}\"", self.name);
+        println!("Created jig \"{}\"", self.name);
         println!("  data: {}", self.data_dir.display());
         for repo in &self.repos {
             let mode = if repo.writable { "rw" } else { "ro" };
@@ -31,7 +31,7 @@ impl CommandOutput for CreateOutput {
 
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
-            "bench": self.name,
+            "jig": self.name,
             "data_dir": self.data_dir.to_string_lossy(),
             "repos": self.repos.iter().map(|r| serde_json::json!({
                 "name": r.name,
@@ -49,7 +49,7 @@ pub fn run(
     repo_flags: &[String],
     prompt_path: Option<&str>,
     format: &OutputFormat,
-) -> Result<(), BenchError> {
+) -> Result<(), JigError> {
     // 1. Parse repo flags
     let parsed: Vec<_> = repo_flags
         .iter()
@@ -76,17 +76,17 @@ pub fn run(
     }
     for (repo_name, sources) in &name_sources {
         if sources.len() > 1 {
-            return Err(BenchError::RepoNameCollision {
+            return Err(JigError::RepoNameCollision {
                 name: repo_name.clone(),
                 sources: sources.join(", "),
             });
         }
     }
 
-    // 3. Check bench doesn't already exist
-    let paths = BenchPaths::new(&config.root, name);
+    // 3. Check jig doesn't already exist
+    let paths = JigPaths::new(&config.root, name);
     if paths.meta_file.exists() || paths.data_dir.exists() {
-        return Err(BenchError::BenchExists {
+        return Err(JigError::JigExists {
             name: name.to_string(),
         });
     }
@@ -96,7 +96,7 @@ pub fn run(
         &config.root,
         &crate::intent::IntentLog {
             operation: crate::intent::Operation::Create {
-                bench: name.to_string(),
+                jig: name.to_string(),
             },
             started: Utc::now(),
             pid: std::process::id(),
@@ -105,8 +105,8 @@ pub fn run(
 
     // 5. Create directory tree with rollback guard
     let mut guard = RollbackGuard::new(paths.data_dir.clone());
-    paths.create_dirs().map_err(|e| BenchError::Io {
-        context: format!("creating directory tree for bench \"{}\"", name),
+    paths.create_dirs().map_err(|e| JigError::Io {
+        context: format!("creating directory tree for jig \"{}\"", name),
         source: e,
     })?;
 
@@ -121,7 +121,7 @@ pub fn run(
         if is_url(&repo.source) {
             // URL: clone via bare cache
             let cache_dir = config.root.join(".cache").join("repos");
-            std::fs::create_dir_all(&cache_dir).map_err(|e| BenchError::Io {
+            std::fs::create_dir_all(&cache_dir).map_err(|e| JigError::Io {
                 context: "creating repo cache directory".to_string(),
                 source: e,
             })?;
@@ -141,7 +141,7 @@ pub fn run(
             // Local path: reflink copy
             let source_path = PathBuf::from(&repo.source);
             if !source_path.exists() {
-                return Err(BenchError::Command {
+                return Err(JigError::Command {
                     context: format!("cloning repo \"{}\"", repo.name),
                     detail: format!("source path does not exist: {}", repo.source),
                 });
@@ -165,7 +165,7 @@ pub fn run(
 
     // 8. Copy prompt file if provided
     if let Some(prompt_src) = prompt_path {
-        std::fs::copy(prompt_src, &paths.prompt).map_err(|e| BenchError::Io {
+        std::fs::copy(prompt_src, &paths.prompt).map_err(|e| JigError::Io {
             context: format!("copying prompt file from {}", prompt_src),
             source: e,
         })?;
@@ -173,12 +173,12 @@ pub fn run(
 
     // 9. Write metadata
     let now = Utc::now();
-    let meta = BenchMeta {
+    let meta = JigMeta {
         schema: CURRENT_SCHEMA,
-        bench: BenchInfo {
+        jig: JigInfo {
             name: name.to_string(),
             description: description.map(String::from),
-            state: BenchState::Active,
+            state: JigState::Active,
             created: now,
             last_active: Some(now),
             last_merged: None,
@@ -191,7 +191,7 @@ pub fn run(
     guard.disarm();
     crate::intent::clear_intent(&intent_path)?;
 
-    tracing::info!(bench = name, "bench created");
+    tracing::info!(jig = name, "jig created");
 
     let output = CreateOutput {
         name: name.to_string(),

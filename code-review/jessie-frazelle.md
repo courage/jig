@@ -1,4 +1,4 @@
-# Implementation Review: managed-benches
+# Implementation Review: managed-jigs
 
 **Reviewer**: Jessie Frazelle
 **Date**: 2026-05-18
@@ -16,7 +16,7 @@ The design review asked for `symlink()` + `rename()` instead of `ln -sf`. The
 implementation delivers:
 
 ```rust
-pub fn atomic_symlink(target: &Path, link_path: &Path) -> Result<(), BenchError> {
+pub fn atomic_symlink(target: &Path, link_path: &Path) -> Result<(), JigError> {
     let temp = link_path.with_extension(".tmp");
     let _ = std::fs::remove_file(&temp);
     std::os::unix::fs::symlink(target, &temp)?;
@@ -29,11 +29,11 @@ This is the correct pattern. `rename` is atomic on POSIX. No window where the
 link path is absent. Good.
 
 **The bug:** `with_extension(".tmp")` replaces the extension instead of
-appending. For a link path `/var/lib/bench-mounts/my-vm`, there is no
+appending. For a link path `/var/lib/jig-mounts/my-vm`, there is no
 extension, so `with_extension(".tmp")` produces
-`/var/lib/bench-mounts/my-vm.tmp`. Fine. But for a link path like
-`/var/lib/bench-mounts/vm-1.internal`, it produces
-`/var/lib/bench-mounts/vm-1.tmp` — the `.internal` is replaced, not preserved.
+`/var/lib/jig-mounts/my-vm.tmp`. Fine. But for a link path like
+`/var/lib/jig-mounts/vm-1.internal`, it produces
+`/var/lib/jig-mounts/vm-1.tmp` — the `.internal` is replaced, not preserved.
 
 Two concurrent `atomic_symlink` calls for `vm-1.foo` and `vm-1.bar` would race
 on the same temp path `vm-1.tmp`. The `remove_file` at the top of the function
@@ -63,14 +63,14 @@ the "systemctl hangs" concern.
 `is-active` up to 5 times with 1-second sleeps:
 
 ```rust
-fn verify_active(vm_name: &str) -> Result<(), BenchError> {
+fn verify_active(vm_name: &str) -> Result<(), JigError> {
     for _ in 0..5 {
         if is_active(vm_name)? {
             return Ok(());
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    Err(BenchError::VmStartFailed { ... })
+    Err(JigError::VmStartFailed { ... })
 }
 ```
 
@@ -87,7 +87,7 @@ alone. Verify the unit actually reached active state.
   on the first check, there is no point polling four more times.
 
   ```rust
-  fn unit_state(vm_name: &str) -> Result<String, BenchError> {
+  fn unit_state(vm_name: &str) -> Result<String, JigError> {
       let output = run_unchecked("systemctl", &["is-active", &unit], None)?;
       Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
   }
@@ -105,11 +105,11 @@ alone. Verify the unit actually reached active state.
   Add a `verify_inactive` check after `stop_vm`, or at minimum check
   `is_active` and error if the unit is still running.
 
-- **virtiofsd health is not checked.** `bench status` checks whether
+- **virtiofsd health is not checked.** `jig status` checks whether
   `microvm@<vm>.service` is active. It does not check whether
   `microvm-virtiofsd@<vm>.service` is healthy. If virtiofsd crashes but the
-  VM continues running, `bench status` shows the VM as active. The agent inside
-  the VM is getting EIO on every filesystem operation, but the bench tool sees
+  VM continues running, `jig status` shows the VM as active. The agent inside
+  the VM is getting EIO on every filesystem operation, but the jig tool sees
   nothing wrong.
 
   Add a check for the virtiofsd unit:
@@ -147,15 +147,15 @@ Specific concerns:
 
 - **mount_dir permissions.** `attach.rs:111` creates the mount directory with
   `create_dir_all`. The default permissions are 0o755. On a multi-user system,
-  any user can read the symlinks (and therefore discover which benches are
+  any user can read the symlinks (and therefore discover which jigs are
   attached to which VMs). More importantly, any user with write permission to
-  `/var/lib/bench-mounts/` can create or modify symlinks, potentially hijacking
+  `/var/lib/jig-mounts/` can create or modify symlinks, potentially hijacking
   a VM attachment. The mount directory should be created with restrictive
   permissions (0o700), or the tool should verify permissions at startup.
 
 - **meta directory permissions.** The meta directory contains TOML files with
-  bench configuration. There is no permission check. Any user who can read
-  these files can see bench names, descriptions, and source repo paths.
+  jig configuration. There is no permission check. Any user who can read
+  these files can see jig names, descriptions, and source repo paths.
 
 - **virtiofsd UID mapping.** The implementation does not set or check any
   UID mapping. Files created by agents inside the VM will be owned by whatever
@@ -167,7 +167,7 @@ Specific concerns:
 ## 5. `reflink_copy` cleanup gap
 
 ```rust
-pub fn reflink_copy(src: &Path, dst: &Path) -> Result<CopyResult, BenchError> {
+pub fn reflink_copy(src: &Path, dst: &Path) -> Result<CopyResult, JigError> {
     let reflink_result = Command::new("cp")
         .args(["--reflink=always", "-a"])
         .arg(src).arg(dst)
@@ -218,24 +218,24 @@ if link_path.is_symlink() {
 ```
 
 The detach command removes the symlink without verifying that it points to the
-correct bench's data directory. If the symlink was modified externally (by
+correct jig's data directory. If the symlink was modified externally (by
 another tool, by a manual operation, by a race condition), the detach command
-removes it unconditionally. This could disconnect the wrong bench from its VM.
+removes it unconditionally. This could disconnect the wrong jig from its VM.
 
 Compare with `attach.rs:73`, which correctly checks whether the VM is attached
-to another bench before proceeding. The detach path should perform the same
+to another jig before proceeding. The detach path should perform the same
 validation:
 
 ```rust
 let link_path = config.mount_dir.join(&vm_name);
 if link_path.is_symlink() {
     let target = std::fs::read_link(&link_path)?;
-    let expected_target = BenchPaths::new(&config.root, bench_name).data_dir;
+    let expected_target = JigPaths::new(&config.root, jig_name).data_dir;
     if target != expected_target {
-        return Err(BenchError::Command {
-            context: format!("detaching {} from {}", vm_name, bench_name),
+        return Err(JigError::Command {
+            context: format!("detaching {} from {}", vm_name, jig_name),
             detail: format!(
-                "Symlink {} points to {}, expected {}. Another bench may be attached.",
+                "Symlink {} points to {}, expected {}. Another jig may be attached.",
                 link_path.display(), target.display(), expected_target.display()
             ),
         });
@@ -268,30 +268,30 @@ the next invocation (which it already does via `check_stale_intent` in `main`).
 The main execution path should check the flag between major steps and perform
 cleanup normally.
 
-## 8. `bench attach` auto-activates shelved benches
+## 8. `jig attach` auto-activates shelved jigs
 
 ```rust
 // attach.rs:64-70
-if meta.bench.state == BenchState::Shelved {
-    meta.bench.state = BenchState::Active;
-    meta.bench.last_active = Some(Utc::now());
-    helpers::write_meta(&config.root, bench_name, &meta)?;
-    tracing::info!(bench = bench_name, "activated shelved bench for attachment");
+if meta.jig.state == JigState::Shelved {
+    meta.jig.state = JigState::Active;
+    meta.jig.last_active = Some(Utc::now());
+    helpers::write_meta(&config.root, jig_name, &meta)?;
+    tracing::info!(jig = jig_name, "activated shelved jig for attachment");
 }
 ```
 
 In the three-tool design review, this was discussed as Option A (require
 explicit activation) vs. Option B (auto-activate on bind). The monolithic
-implementation chose Option B: attach implicitly activates a shelved bench.
+implementation chose Option B: attach implicitly activates a shelved jig.
 
 I argued for Option A in my three-tool review — explicit state transitions are
-better for operational clarity. The user should know that the bench is shelved
+better for operational clarity. The user should know that the jig is shelved
 and make a deliberate decision to reactivate it. An error message like:
 
 ```
-Error: Bench "my-feature" is shelved (since 2026-05-15T14:30:00Z).
-Shelved benches have had ephemeral/ cleared.
-To activate it first, run: bench activate my-feature
+Error: Jig "my-feature" is shelved (since 2026-05-15T14:30:00Z).
+Shelved jigs have had ephemeral/ cleared.
+To activate it first, run: jig activate my-feature
 ```
 
 ...gives the operator the information to decide whether to activate or destroy.
@@ -302,19 +302,19 @@ auto-activation, at minimum emit a warning (not just a `tracing::info`) that
 is visible to the user in human mode:
 
 ```
-warning: Bench "my-feature" was shelved. Activated for attachment.
+warning: Jig "my-feature" was shelved. Activated for attachment.
 ```
 
 ## 9. No `activate` command
 
-Related to the above: if a bench is shelved, the only way to activate it is to
-run `bench attach`, which auto-activates. There is no standalone `bench
-activate` command. If the user wants to activate a bench without immediately
+Related to the above: if a jig is shelved, the only way to activate it is to
+run `jig attach`, which auto-activates. There is no standalone `jig
+activate` command. If the user wants to activate a jig without immediately
 attaching a VM (e.g., to inspect it, or to prepare it for later attachment),
 they have no tool to do so.
 
-Add a `bench activate <name>` command. It should:
-1. Acquire the per-bench lock
+Add a `jig activate <name>` command. It should:
+1. Acquire the per-jig lock
 2. Read metadata, verify state is shelved
 3. Set state to active, update `last_active`
 4. Write metadata
@@ -332,8 +332,8 @@ crate::fs::reflink_copy(&src_paths.data_dir, &new_paths.data_dir)?;
 
 `fork` copies the entire data directory, including any jj workspace state. The
 copied repos will have jj workspaces that reference paths in the *source*
-bench's directory (jj workspaces include absolute paths in their `.jj/`
-configuration). The forked bench will have jj state that is confused about its
+jig's directory (jj workspaces include absolute paths in their `.jj/`
+configuration). The forked jig will have jj state that is confused about its
 own location.
 
 The `create` command runs `jj git init --colocate` on fresh repos. The `fork`
@@ -357,7 +357,7 @@ Key issues:
    invisible to the tool.
 4. **`reflink_copy` does not clean up between attempts** — partial destination
    from failed reflink poisons the fallback copy.
-5. **Detach does not verify symlink target** — could disconnect the wrong bench.
+5. **Detach does not verify symlink target** — could disconnect the wrong jig.
 6. **Auto-activation on attach** — hides state transitions from the operator.
    Add a standalone `activate` command.
 7. **Fork does not handle jj workspace paths** — forked repos have stale jj

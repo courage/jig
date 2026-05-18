@@ -1,4 +1,4 @@
-# Design Review: `bench` CLI
+# Design Review: `jig` CLI
 
 I have been asked to review this design document as if I were antirez. I will
 try to honor that request honestly. The design is competent -- there are real
@@ -29,7 +29,7 @@ launch. I think you can get this down to about 8-9 without losing anything.
 
 ### `search` should be a flag on `list`
 
-`bench list --filter <query>` or even just `bench list <query>`. Having a
+`jig list --filter <query>` or even just `jig list <query>`. Having a
 separate `search` command implies a different kind of operation, but the
 document says it is just substring matching over the meta directory -- exactly
 what `list` already reads. Every additional top-level command is a concept the
@@ -44,7 +44,7 @@ jj flags through (`--tool difftastic`, `--revisions`, etc.), and you will end
 up either reimplementing jj's argument parser or adding a `--` passthrough.
 Either way you lose.
 
-Instead, `bench status` could print the path to each repo. The user runs
+Instead, `jig status` could print the path to each repo. The user runs
 `jj log -R /that/path`. This is simpler, more powerful, and requires zero
 maintenance. If you find yourself typing it a lot, that is what shell aliases
 are for. The tool should not absorb functionality that already exists in
@@ -84,29 +84,29 @@ look clean. It does not serve the user.
 Ask yourself: what does the user actually need? They need to know two things:
 
 1. Is a VM attached right now? (This is already tracked by the `vm` field.)
-2. Has this bench been put away, or is it still in play?
+2. Has this jig been put away, or is it still in play?
 
 That is two states, not three: **open** and **shelved** (or whatever you want
 to call them). The `ephemeral/` directory gets cleared when you shelve. Done.
-If you want to reclaim more space, `bench destroy` exists. The intermediate
+If you want to reclaim more space, `jig destroy` exists. The intermediate
 `inactive` state -- where you keep artifacts but not ephemeral -- is a
 distinction that sounds useful in a design document but will never matter in
-practice. Either you care about the bench's output (keep it) or you do not
+practice. Either you care about the jig's output (keep it) or you do not
 (destroy it).
 
 If you really want the option to discard artifacts without destroying the
-bench, add a `--discard-artifacts` flag to whatever command shelves the bench.
+jig, add a `--discard-artifacts` flag to whatever command shelves the jig.
 Do not add an entire state to the lifecycle for it.
 
 Three states means three commands (`activate`, `deactivate`, `archive`), a
 state transition diagram that users must internalize, and rules about which
-transitions are legal. Two states means one toggle command: `bench shelve` /
-`bench unshelve`, or even just `bench close` / `bench open`. That is a
+transitions are legal. Two states means one toggle command: `jig shelve` /
+`jig unshelve`, or even just `jig close` / `jig open`. That is a
 dramatically simpler mental model.
 
-The constraint "deactivating a bench with a VM attached is an error" is
+The constraint "deactivating a jig with a VM attached is an error" is
 correct, but it also hints at the unnecessary complexity. If attaching a VM
-to a shelved bench auto-activates it (which the doc already says it does),
+to a shelved jig auto-activates it (which the doc already says it does),
 then the state is really just a hint about intent, not a hard constraint the
 system enforces meaningfully.
 
@@ -114,7 +114,7 @@ system enforces meaningfully.
 
 The separation of `meta/` from `data/` is the right call -- metadata should
 not be visible inside the VM. But the document spends a lot of words
-justifying what is essentially: "we keep a TOML sidecar per bench so listing
+justifying what is essentially: "we keep a TOML sidecar per jig so listing
 is fast." That is a good design decision. It does not need three paragraphs
 of justification. When a design decision is truly simple, it should be stated
 simply, and the reader will nod.
@@ -136,7 +136,7 @@ this is still fragile.
 More importantly, it requires the user to learn a syntax. Compare:
 
 ```
-bench create my-feature \
+jig create my-feature \
   --repo /path/to/repo --rw \
   --repo https://github.com/org/docs.git --ro
 ```
@@ -144,7 +144,7 @@ bench create my-feature \
 Or separate flags:
 
 ```
-bench create my-feature \
+jig create my-feature \
   --writable /path/to/repo \
   --readonly https://github.com/org/docs.git
 ```
@@ -163,12 +163,12 @@ times a day, learnability matters more than brevity.
 This is one of the best decisions in the document. Using the directory
 structure itself to communicate intent (`repos/readonly/` vs.
 `repos/writable/`) is simple, visible, and requires no special tooling to
-understand. An agent `ls`-ing `/bench/repos/` immediately understands the
+understand. An agent `ls`-ing `/jig/repos/` immediately understands the
 contract. This is the kind of design I like -- the filesystem *is* the API.
 
 ## The merge command is correctly scoped but heavy
 
-`bench merge` is the most complex command and it has real work to do, so some
+`jig merge` is the most complex command and it has real work to do, so some
 complexity is justified. But three merge strategies (`rebase`, `squash`,
 `merge`) on day one is probably too much. Pick one -- rebase is the right
 default -- and ship it. Add strategies later when someone actually asks. You
@@ -178,15 +178,15 @@ sandbox. The first version should do one thing well.
 ## Workspaces are under-specified in a way that will bite you
 
 The document says agents create their own jj workspaces. The naming convention
-is `<repo-name>-<agent-id>`. But the bench tool itself does not create or
+is `<repo-name>-<agent-id>`. But the jig tool itself does not create or
 manage workspaces -- this is delegated to the "bootstrap tooling (outside
 the scope of this spec)."
 
-This is fine architecturally, but it means `bench merge` requires the user to
+This is fine architecturally, but it means `jig merge` requires the user to
 know the workspace name, which was chosen by an agent following a convention
 that is documented only as a suggestion. If the agent names it differently,
-the user has to go spelunking. `bench status` should list discovered
-workspaces, and `bench merge` should either auto-discover the workspace (when
+the user has to go spelunking. `jig status` should list discovered
+workspaces, and `jig merge` should either auto-discover the workspace (when
 there is only one) or present a menu. The current design makes the user track
 a piece of information that the system already has.
 
@@ -195,14 +195,14 @@ a piece of information that the system already has.
 If I were building this, here are the commands:
 
 ```
-bench create <name>        # create a bench with repos and prompt
-bench destroy <name>       # delete everything
-bench list [<filter>]      # list benches, optional substring filter
-bench status <name>        # detailed status including repo paths
-bench attach <name> <vm>   # attach a VM (auto-opens if shelved)
-bench detach <name>        # detach VM
-bench shelve <name>        # mark as shelved, clear ephemeral
-bench merge <name>         # export workspace changes to source repo
+jig create <name>        # create a jig with repos and prompt
+jig destroy <name>       # delete everything
+jig list [<filter>]      # list jigs, optional substring filter
+jig status <name>        # detailed status including repo paths
+jig attach <name> <vm>   # attach a VM (auto-opens if shelved)
+jig detach <name>        # detach VM
+jig shelve <name>        # mark as shelved, clear ephemeral
+jig merge <name>         # export workspace changes to source repo
 ```
 
 Eight commands. Two lifecycle states (open and shelved, with `attach` handling
@@ -210,12 +210,12 @@ the implicit unshelve). No `diff`, `log`, `search`, `gc`, `activate`,
 `deactivate`, or `archive`. The `merge` command auto-discovers the workspace
 when there is only one, and requires `--workspace` only when ambiguous.
 
-This is a tool that a user can learn in five minutes by reading `bench --help`.
+This is a tool that a user can learn in five minutes by reading `jig --help`.
 Every command does something that cannot be done another way. That is the bar.
 
 ## Summary
 
-The core abstraction -- benches as persistent directories, VMs as attachable
+The core abstraction -- jigs as persistent directories, VMs as attachable
 compute -- is sound. It is a good idea, cleanly separated. But the design
 has accreted features and states that a v1 does not need. The three-state
 lifecycle, the jj wrapper commands, the colon-delimited repo syntax, and the
@@ -231,11 +231,11 @@ remove.
 
 Most recommendations from this review were adopted:
 
-1. **`search` merged into `list`.** `bench list` now accepts an optional
-   positional `<filter>` argument for substring matching across bench names and
+1. **`search` merged into `list`.** `jig list` now accepts an optional
+   positional `<filter>` argument for substring matching across jig names and
    descriptions. No separate `search` command.
 
-2. **`diff` and `log` removed.** `bench status` prints repo paths; the user
+2. **`diff` and `log` removed.** `jig status` prints repo paths; the user
    runs `jj log -R /that/path` directly. The spec no longer wraps jj.
 
 3. **`gc` removed.** Cache entries are user-managed. `rm -rf .cache/repos/`
@@ -243,21 +243,21 @@ Most recommendations from this review were adopted:
 
 4. **Three-state lifecycle reduced to two.** Only `active` and `shelved`.
    Shelving clears `ephemeral/`. No `inactive`, no `archived`, no
-   `activate`/`deactivate`/`archive` commands. One toggle: `bench shelve`.
-   Attaching a VM to a shelved bench implicitly activates it.
+   `activate`/`deactivate`/`archive` commands. One toggle: `jig shelve`.
+   Attaching a VM to a shelved jig implicitly activates it.
 
 5. **Merge reduced to one strategy (rebase).** No `--strategy` flag. The
    target branch is not auto-advanced. The workspace is not auto-deleted.
    The result is left as a ref for user inspection.
 
-6. **Workspace auto-discovery.** `bench merge` auto-discovers the workspace
+6. **Workspace auto-discovery.** `jig merge` auto-discovers the workspace
    when there is only one writable repo with one workspace. `--repo` and
    `--workspace` are required only when ambiguous, with the command listing
    available options on error.
 
 7. **Command count: 10** (vs. the suggested 8). The two additional commands
-   beyond the suggested set are `bench fork` (reflink copy of an existing
-   bench) and `bench sync` (pull upstream changes into bench copy). Both
+   beyond the suggested set are `jig fork` (reflink copy of an existing
+   jig) and `jig sync` (pull upstream changes into jig copy). Both
    address real operational needs that cannot be met with existing tools.
 
 8. **`--repo` flag syntax.** The colon-separated syntax was kept (option C

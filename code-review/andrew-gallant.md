@@ -1,4 +1,4 @@
-# Implementation Review: managed-benches
+# Implementation Review: managed-jigs
 
 **Reviewer**: Andrew Gallant (BurntSushi)
 **Date**: 2026-05-18
@@ -22,15 +22,15 @@ For a tool that manages system state (symlinks, systemd units, filesystem
 trees), integration tests are essential. You want tests that:
 
 1. Build the binary with `assert_cmd`
-2. Run `bench create` in a temp directory with `--root` pointing to that dir
+2. Run `jig create` in a temp directory with `--root` pointing to that dir
 3. Verify the directory tree and TOML content were created correctly
-4. Run `bench list` and verify the output
-5. Run `bench destroy` and verify cleanup
+4. Run `jig list` and verify the output
+5. Run `jig destroy` and verify cleanup
 
 You have `assert_cmd` and `predicates` in dev-dependencies but they are unused.
 The infrastructure is there; the tests are not.
 
-The most important integration test is the **rollback test**: run `bench create`
+The most important integration test is the **rollback test**: run `jig create`
 with a repo source that does not exist, and verify that the data directory is
 cleaned up. This validates the `RollbackGuard` in the real binary, not just in
 a unit test. The second most important is the **error message test**: run
@@ -45,7 +45,7 @@ similarly and you can test the full lifecycle in a temp directory.
 ## 2. The `run` / `run_unchecked` API
 
 ```rust
-pub fn run(cmd: &str, args: &[&str], cwd: Option<&Path>) -> Result<Output, BenchError>
+pub fn run(cmd: &str, args: &[&str], cwd: Option<&Path>) -> Result<Output, JigError>
 ```
 
 This is the core subprocess function, and it has a few problems:
@@ -59,7 +59,7 @@ success so it is captured in the log file.
 
 **No stdin control.** `Command::new(cmd)` inherits stdin from the parent
 process by default. If a subprocess prompts for input (git prompting for
-credentials, for example), the bench tool will hang with no indication of what
+credentials, for example), the jig tool will hang with no indication of what
 is happening. You should explicitly set `.stdin(Stdio::null())` for all
 subprocesses to prevent this:
 
@@ -70,15 +70,15 @@ command.args(args).stdin(std::process::Stdio::null());
 
 **No environment sanitization.** Git behavior is heavily influenced by
 environment variables: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG_GLOBAL`, etc.
-If the user has any of these set, git commands run by the bench tool may behave
+If the user has any of these set, git commands run by the jig tool may behave
 unexpectedly. Consider clearing git-related environment variables before
-invoking git, or at minimum documenting that the bench tool inherits the
+invoking git, or at minimum documenting that the jig tool inherits the
 caller's environment.
 
 ## 3. The `run_with_timeout` polling loop
 
 ```rust
-fn run_with_timeout(cmd: &str, args: &[&str], timeout_secs: u64) -> Result<(), BenchError> {
+fn run_with_timeout(cmd: &str, args: &[&str], timeout_secs: u64) -> Result<(), JigError> {
     // ...
     loop {
         match child.try_wait()? {
@@ -156,12 +156,12 @@ if !reflink_result.status.success() {
 ## 5. stdout vs. stderr discipline
 
 The tool generally gets this right: errors go to stderr (via `eprintln!` in
-`BenchError::print`), success output goes to stdout (via `println!` in
-`CommandOutput::print`). This is correct and allows piping: `bench list --format
-json | jq .benches`.
+`JigError::print`), success output goes to stdout (via `println!` in
+`CommandOutput::print`). This is correct and allows piping: `jig list --format
+json | jq .jigs`.
 
 But `tracing` log output goes to stderr (via `tracing_subscriber::fmt::layer`
-with `stderr` writer). This means `BENCH_LOG=debug bench list 2>/dev/null` will
+with `stderr` writer). This means `JIG_LOG=debug jig list 2>/dev/null` will
 suppress both logs and errors. If the user redirects stderr to discard debug
 noise, they also lose error messages.
 
@@ -174,7 +174,7 @@ In JSON mode, you already suppress stderr logging (`OutputFormat::Json => None`
 for the stderr layer). This is correct — JSON consumers expect clean
 stdout/stderr. Apply the same discipline to human mode: if the command fails,
 print the error to stderr. Do not also print tracing output to stderr unless
-explicitly requested via `BENCH_LOG`.
+explicitly requested via `JIG_LOG`.
 
 ## 6. Human output formatting
 
@@ -182,7 +182,7 @@ The `list` command produces a table:
 
 ```
 NAME        STATE    VM        DESCRIPTION
-my-bench    active   vm-1      Some description
+my-jig    active   vm-1      Some description
 ```
 
 This is decent for a first pass but has issues at scale:
@@ -197,7 +197,7 @@ This is decent for a first pass but has issues at scale:
 - **`_verbose` is unused.** The `--verbose` / `-v` flag is accepted but has no
   effect. In a verbose mode, you could show additional columns: created date,
   last active, disk usage, repo count. Currently these are only visible in
-  `bench status`.
+  `jig status`.
 
 The `status` command output is well-structured. The stale VM detection
 (`"VM: vm-1 (STALE — unit not active)"`) is good operational practice.
@@ -257,11 +257,11 @@ fn compute_disk_usage(data_dir: &Path) -> Option<String> {
 ```
 
 This works but is slow for large directories. `du -sh` walks the entire tree.
-For a bench with a large repo, this could take seconds. And it runs on every
-`bench status` invocation with no way to skip it.
+For a jig with a large repo, this could take seconds. And it runs on every
+`jig status` invocation with no way to skip it.
 
 Consider:
-- Making disk usage opt-in (`bench status --disk-usage`)
+- Making disk usage opt-in (`jig status --disk-usage`)
 - Caching the result in metadata
 - Using `fs2::available_space` for a quick check, and `du` only when requested
 
@@ -269,22 +269,22 @@ Consider:
 
 Good that this exists. `clap_complete` integration is correct.
 
-One thing missing: the completions for `bench attach <bench> <vm>` cannot
+One thing missing: the completions for `jig attach <jig> <vm>` cannot
 complete the VM name dynamically (it would need to list systemd units matching
-`microvm@*.service`). Similarly, `bench detach <bench>` cannot complete bench
+`microvm@*.service`). Similarly, `jig detach <jig>` cannot complete jig
 names without querying the meta directory. These are dynamic completions that
 clap_complete's static generation does not support. Consider documenting this
-limitation, or implementing a `bench --generate-completions` mode that reads
+limitation, or implementing a `jig --generate-completions` mode that reads
 the current state.
 
 ## 10. No `--dry-run` consistency
 
-`bench merge` has `--dry-run`. No other destructive command does. I would
+`jig merge` has `--dry-run`. No other destructive command does. I would
 expect at minimum:
 
-- `bench destroy --dry-run` — show what would be deleted
-- `bench shelve --dry-run` — show what ephemeral data would be cleared
-- `bench attach --dry-run` — show what systemd operations would be performed
+- `jig destroy --dry-run` — show what would be deleted
+- `jig shelve --dry-run` — show what ephemeral data would be cleared
+- `jig attach --dry-run` — show what systemd operations would be performed
 
 Not all of these need to exist in v1, but the inconsistency is noticeable.
 
@@ -297,7 +297,7 @@ testing seam that was built but never exercised.
 
 Write at least one test per attach/detach path:
 - Successful attach
-- Attach when VM is already attached to another bench
+- Attach when VM is already attached to another jig
 - Attach when VM start fails (verify symlink cleanup)
 - Successful detach
 - Detach with stale symlink (VM already stopped)

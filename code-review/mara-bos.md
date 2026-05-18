@@ -1,4 +1,4 @@
-# Implementation Review: managed-benches
+# Implementation Review: managed-jigs
 
 **Reviewer**: Mara Bos
 **Date**: 2026-05-18
@@ -17,12 +17,12 @@ There is a single intent file at `<root>/.intent`. Every operation that writes
 an intent log (create, destroy, attach, detach) writes to this same file. This
 means:
 
-- If `bench create foo` and `bench create bar` run concurrently, they both
+- If `jig create foo` and `jig create bar` run concurrently, they both
   write to `.intent`. The second write clobbers the first. If the first
   operation crashes after its intent was overwritten, recovery has no record
   of it.
 
-- If `bench attach` (which holds the global lock) and `bench create` (which
+- If `jig attach` (which holds the global lock) and `jig create` (which
   does not acquire the global lock) run concurrently, they write to the same
   intent file without coordinating.
 
@@ -31,7 +31,7 @@ that is itself vulnerable to concurrent corruption does not provide the safety
 it promises.
 
 **Fix:** Make intent logs per-operation. Use a file named
-`.intent.<operation>-<bench>-<pid>` or similar. On startup, scan for all
+`.intent.<operation>-<jig>-<pid>` or similar. On startup, scan for all
 `.intent.*` files with dead PIDs. This allows concurrent operations to each have
 their own recovery record.
 
@@ -42,7 +42,7 @@ the global lock?). Per-operation intent files are simpler.
 ## 2. `check_stale_intent` has a TOCTOU race
 
 ```rust
-pub fn check_stale_intent(root: &Path) -> Result<Option<IntentLog>, BenchError> {
+pub fn check_stale_intent(root: &Path) -> Result<Option<IntentLog>, JigError> {
     let path = root.join(INTENT_FILE);
     if !path.exists() {
         return Ok(None);
@@ -56,7 +56,7 @@ pub fn check_stale_intent(root: &Path) -> Result<Option<IntentLog>, BenchError> 
 }
 ```
 
-Between reading the file and checking `process_alive`, another bench process
+Between reading the file and checking `process_alive`, another jig process
 could have:
 1. Started, written a new intent (overwriting the one we just read)
 2. Completed, cleared the intent
@@ -69,7 +69,7 @@ intent — which removes the symlink and stops the VM for a completed, successfu
 attachment.
 
 In practice, the timing window is small because the check happens at startup
-before any user command runs. But if two bench processes start simultaneously
+before any user command runs. But if two jig processes start simultaneously
 (e.g., from a script), the race is real.
 
 **Fix:** Hold the global lock during intent recovery. Or use per-operation
@@ -119,9 +119,9 @@ ctrlc::set_handler(|| {
 Then check `INTERRUPTED` at safe cancellation points:
 
 ```rust
-fn check_interrupted() -> Result<(), BenchError> {
+fn check_interrupted() -> Result<(), JigError> {
     if INTERRUPTED.load(Ordering::Relaxed) {
-        return Err(BenchError::Interrupted);
+        return Err(JigError::Interrupted);
     }
     Ok(())
 }
@@ -136,7 +136,7 @@ completes, the intent log handles recovery on next startup.
 
 The `shelve` command:
 
-1. Acquires per-bench lock
+1. Acquires per-jig lock
 2. Reads metadata, verifies state is active
 3. Checks no VM attached (reads symlinks)
 4. Clears ephemeral data
@@ -145,41 +145,41 @@ The `shelve` command:
 The `attach` command:
 
 1. Acquires global lock
-2. Acquires per-bench lock
+2. Acquires per-jig lock
 3. Reads metadata; if shelved, activates
-4. Checks VM not attached to another bench
+4. Checks VM not attached to another jig
 5. Writes intent
 6. Stops VM, creates symlink, clears ephemeral, starts VM
 
 These two command acquire **different lock sets**. `shelve` holds only the
-per-bench lock. `attach` holds the global lock AND the per-bench lock.
+per-jig lock. `attach` holds the global lock AND the per-jig lock.
 
 Consider this interleaving:
 
-1. `bench shelve my-bench` acquires per-bench lock
-2. `bench shelve my-bench` checks VM attachment: no symlink found. Proceeds.
-3. `bench attach my-bench vm-1` acquires global lock
-4. `bench attach my-bench vm-1` tries to acquire per-bench lock — **blocked**
+1. `jig shelve my-jig` acquires per-jig lock
+2. `jig shelve my-jig` checks VM attachment: no symlink found. Proceeds.
+3. `jig attach my-jig vm-1` acquires global lock
+4. `jig attach my-jig vm-1` tries to acquire per-jig lock — **blocked**
 
-OK, this one is actually safe. The per-bench lock prevents attach from
+OK, this one is actually safe. The per-jig lock prevents attach from
 proceeding while shelve is in progress. Good.
 
 But what about `shelve` and a concurrent `detach`? Detach acquires the global
-lock first, then the per-bench lock. If shelve holds the per-bench lock and
+lock first, then the per-jig lock. If shelve holds the per-jig lock and
 detach holds the global lock, we have a potential deadlock:
 
-- Thread A (`shelve`): holds per-bench lock, calls `find_vm_for_bench` which
+- Thread A (`shelve`): holds per-jig lock, calls `find_vm_for_jig` which
   reads the mount directory (not locked)
-- Thread B (`detach`): holds global lock, tries to acquire per-bench lock
+- Thread B (`detach`): holds global lock, tries to acquire per-jig lock
   — blocked
 
 This is not a deadlock (shelve does not need the global lock to proceed). But
-the lock ordering is inverted: attach acquires global-then-bench, shelve
-acquires only bench. If shelve ever needs the global lock in the future, you
+the lock ordering is inverted: attach acquires global-then-jig, shelve
+acquires only jig. If shelve ever needs the global lock in the future, you
 will have a deadlock.
 
 **Recommendation:** Establish a strict lock ordering: global lock first, then
-per-bench lock. Any operation that needs to check VM attachment state should
+per-jig lock. Any operation that needs to check VM attachment state should
 acquire the global lock, even if it only reads symlinks. This prevents the
 shelve-while-attaching race and ensures no future deadlock.
 
@@ -201,7 +201,7 @@ fn process_alive(pid: u32) -> bool {
 ```
 
 `kill(pid, 0)` checks if a process with that PID exists. But PIDs are reused.
-If the original bench process (PID 12345) crashes, and a new unrelated process
+If the original jig process (PID 12345) crashes, and a new unrelated process
 takes PID 12345, `process_alive` returns `true` and the stale intent is treated
 as "still in progress." The stale intent is never recovered.
 
@@ -233,7 +233,7 @@ new one), so they do **not** share lock state. This means a single process
 cannot accidentally acquire the same lock twice through `FileLock`. The unit
 test `test_lock_acquire_and_release` validates this correctly.
 
-However: `flock` locks are inherited across `fork`. If the bench tool were to
+However: `flock` locks are inherited across `fork`. If the jig tool were to
 `fork` (it does not currently, but `Command::spawn` on Unix uses
 `posix_spawn` or `fork+exec`, and `exec` releases `flock` locks), the child
 process would not inherit the lock. This is correct behavior — `exec` closes
@@ -250,7 +250,7 @@ does not expose this, so it is fine in practice.
 ## 7. Atomic symlink correctness
 
 ```rust
-pub fn atomic_symlink(target: &Path, link_path: &Path) -> Result<(), BenchError> {
+pub fn atomic_symlink(target: &Path, link_path: &Path) -> Result<(), JigError> {
     let temp = link_path.with_extension(".tmp");
     let _ = std::fs::remove_file(&temp);
     std::os::unix::fs::symlink(target, &temp)?;
@@ -265,8 +265,8 @@ review.
 
 **One bug:** `link_path.with_extension(".tmp")` does not append `.tmp` — it
 *replaces* the existing extension. If `link_path` is
-`/var/lib/bench-mounts/my-vm.test`, the temp path is
-`/var/lib/bench-mounts/my-vm.tmp`, not `/var/lib/bench-mounts/my-vm.test.tmp`.
+`/var/lib/jig-mounts/my-vm.test`, the temp path is
+`/var/lib/jig-mounts/my-vm.tmp`, not `/var/lib/jig-mounts/my-vm.test.tmp`.
 
 If two VMs have names `my-vm.foo` and `my-vm.bar`, they produce the same temp
 path `my-vm.tmp`, and concurrent `atomic_symlink` calls for different VMs race
@@ -296,7 +296,7 @@ this is unlikely to bite you today. But it is a latent bug.
 ## 8. `write_intent` is not atomic
 
 ```rust
-pub fn write_intent(root: &Path, intent: &IntentLog) -> Result<(), BenchError> {
+pub fn write_intent(root: &Path, intent: &IntentLog) -> Result<(), JigError> {
     let path = root.join(INTENT_FILE);
     let content = toml::to_string(intent)?;
     let mut file = File::create(&path)?;
@@ -344,7 +344,7 @@ durability requirements. For a tool managing VM state, I would include it.
 ## 10. `clear_directory` is not atomic
 
 ```rust
-pub fn clear_directory(dir: &Path) -> Result<(), BenchError> {
+pub fn clear_directory(dir: &Path) -> Result<(), JigError> {
     // ...
     for entry in entries {
         let path = entry.path();
@@ -362,7 +362,7 @@ If the process crashes midway through clearing a directory (e.g., during
 `shelve`), the directory is partially cleared. On the next run, the metadata
 says `state = "shelved"` but the ephemeral directory is half-populated. This is
 probably harmless (ephemeral data is by definition disposable), but the
-inconsistency could confuse a `bench doctor` check.
+inconsistency could confuse a `jig doctor` check.
 
 Also, `entry.path().is_dir()` follows symlinks. If the ephemeral directory
 contains a symlink to a directory, `remove_dir_all` will be called on the
@@ -394,7 +394,7 @@ gaps that would manifest under concurrent usage:
 5. **Non-atomic `write_intent` and `write_meta`** — both vulnerable to crash
    during write. Use write-to-temp-then-rename.
 6. **No strict lock ordering** — currently safe, but fragile. Establish
-   global-first, bench-second ordering for all operations.
+   global-first, jig-second ordering for all operations.
 
 The locking implementation itself (`FileLock` wrapping `Flock<File>`) is
 correct and well-tested. The `RollbackGuard` pattern is good. The overall

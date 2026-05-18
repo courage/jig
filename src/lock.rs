@@ -1,14 +1,14 @@
-//! File-based locking for concurrent bench operations.
+//! File-based locking for concurrent jig operations.
 //!
 //! # Lock ordering (acquire in this order to prevent deadlocks)
 //!
 //! 1. **Global lock** (`<root>/.lock`) — serializes VM attach/detach/shelve
-//! 2. **Per-bench lock** (`<root>/meta/<name>.lock`) — per-bench mutations
-//! 3. **Source repo lock** (`<source>/.git/bench-merge.lock`) — merge operations
+//! 2. **Per-jig lock** (`<root>/meta/<name>.lock`) — per-jig mutations
+//! 3. **Source repo lock** (`<source>/.git/jig-merge.lock`) — merge operations
 //!
 //! Read-only commands (list, status, doctor) skip locks entirely.
 
-use crate::error::BenchError;
+use crate::error::JigError;
 use nix::fcntl::{Flock, FlockArg};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -22,14 +22,14 @@ impl FileLock {
     /// Acquire exclusive lock, non-blocking.
     /// Returns LockContention error if lock is already held.
     #[must_use = "lock is released when the returned FileLock is dropped"]
-    pub fn try_acquire(path: &Path) -> Result<Self, BenchError> {
+    pub fn try_acquire(path: &Path) -> Result<Self, JigError> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(path)
-            .map_err(|e| BenchError::Io {
+            .map_err(|e| JigError::Io {
                 context: format!("opening lock file {}", path.display()),
                 source: e,
             })?;
@@ -42,7 +42,7 @@ impl FileLock {
                     path: path.to_owned(),
                 })
             }
-            Err(_) => Err(BenchError::LockContention {
+            Err(_) => Err(JigError::LockContention {
                 path: path.to_owned(),
             }),
         }
@@ -50,14 +50,14 @@ impl FileLock {
 
     /// Acquire shared (read) lock, non-blocking.
     #[must_use = "lock is released when the returned FileLock is dropped"]
-    pub fn try_acquire_shared(path: &Path) -> Result<Self, BenchError> {
+    pub fn try_acquire_shared(path: &Path) -> Result<Self, JigError> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(path)
-            .map_err(|e| BenchError::Io {
+            .map_err(|e| JigError::Io {
                 context: format!("opening lock file {}", path.display()),
                 source: e,
             })?;
@@ -70,7 +70,7 @@ impl FileLock {
                     path: path.to_owned(),
                 })
             }
-            Err(_) => Err(BenchError::LockContention {
+            Err(_) => Err(JigError::LockContention {
                 path: path.to_owned(),
             }),
         }
@@ -89,14 +89,14 @@ pub fn global_lock_path(root: &Path) -> PathBuf {
     root.join(".lock")
 }
 
-/// Lock path for a per-bench lock (uses meta file).
-pub fn bench_lock_path(root: &Path, name: &str) -> PathBuf {
+/// Lock path for a per-jig lock (uses meta file).
+pub fn jig_lock_path(root: &Path, name: &str) -> PathBuf {
     root.join("meta").join(format!("{name}.lock"))
 }
 
 /// Lock path for a source repo merge lock.
 pub fn source_repo_lock_path(source: &Path) -> PathBuf {
-    source.join(".git").join("bench-merge.lock")
+    source.join(".git").join("jig-merge.lock")
 }
 
 #[cfg(test)]

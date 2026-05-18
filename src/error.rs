@@ -9,46 +9,46 @@ pub const EXIT_LOCK: i32 = 2;
 pub const EXIT_PARTIAL: i32 = 3;
 
 #[derive(Debug, Error)]
-pub enum BenchError {
+pub enum JigError {
     // --- Lifecycle errors ---
-    #[error("Bench \"{name}\" already exists.\nTo fork it: bench fork {name} <new-name>\nTo destroy and recreate: bench destroy {name}")]
-    BenchExists { name: String },
+    #[error("Jig \"{name}\" already exists.\nTo fork it: jig fork {name} <new-name>\nTo destroy and recreate: jig destroy {name}")]
+    JigExists { name: String },
 
-    #[error("Bench \"{name}\" not found.\nAvailable benches: {available}")]
-    BenchNotFound { name: String, available: String },
+    #[error("Jig \"{name}\" not found.\nAvailable jigs: {available}")]
+    JigNotFound { name: String, available: String },
 
-    #[error("Bench \"{name}\" has VM {vm} attached.\nDetach first: bench detach {name}")]
+    #[error("Jig \"{name}\" has VM {vm} attached.\nDetach first: jig detach {name}")]
     VmAttached { name: String, vm: String },
 
-    #[error("Bench \"{name}\" has unmerged workspaces: {workspaces}\nTo force destroy: bench destroy {name} --force")]
+    #[error("Jig \"{name}\" has unmerged workspaces: {workspaces}\nTo force destroy: jig destroy {name} --force")]
     UnmergedWorkspaces { name: String, workspaces: String },
 
     // --- VM errors ---
-    #[error("VM {vm} is already attached to bench \"{bench}\".\nTo detach: bench detach {bench}\nTo use a different VM: bench attach <bench> <other-vm>")]
-    VmAlreadyAttached { vm: String, bench: String },
+    #[error("VM {vm} is already attached to jig \"{jig}\".\nTo detach: jig detach {jig}\nTo use a different VM: jig attach <jig> <other-vm>")]
+    VmAlreadyAttached { vm: String, jig: String },
 
-    #[error("Bench \"{name}\" already has VM {vm} attached.\nDetach first: bench detach {name}")]
-    BenchAlreadyHasVm { name: String, vm: String },
+    #[error("Jig \"{name}\" already has VM {vm} attached.\nDetach first: jig detach {name}")]
+    JigAlreadyHasVm { name: String, vm: String },
 
-    #[error("No VM attached to bench \"{name}\".\nTo attach: bench attach {name} <vm-name>")]
+    #[error("No VM attached to jig \"{name}\".\nTo attach: jig attach {name} <vm-name>")]
     NoVmAttached { name: String },
 
-    #[error("VM {vm} failed to start: {reason}\nCheck: systemctl status microvm@{vm}.service\nThe symlink has been removed; the bench is active with no VM.")]
+    #[error("VM {vm} failed to start: {reason}\nCheck: systemctl status microvm@{vm}.service\nThe symlink has been removed; the jig is active with no VM.")]
     VmStartFailed { vm: String, reason: String },
 
     // --- Repo errors ---
     #[error("Repo name collision: sources {sources} both resolve to \"{name}\".\nUse explicit names: --repo <source>:rw:{name}-a --repo <source>:ro:{name}-b")]
     RepoNameCollision { name: String, sources: String },
 
-    #[error("Multiple writable repos in bench \"{bench}\": {repos}\nSpecify which: bench {command} {bench} --repo <name>")]
+    #[error("Multiple writable repos in jig \"{jig}\": {repos}\nSpecify which: jig {command} {jig} --repo <name>")]
     AmbiguousRepo {
-        bench: String,
+        jig: String,
         repos: String,
         command: String,
     },
 
     // --- Schema errors ---
-    #[error("Metadata for bench \"{name}\" uses schema version {found}, but this tool supports up to version {supported}.\nUpgrade the bench tool to read this metadata.")]
+    #[error("Metadata for jig \"{name}\" uses schema version {found}, but this tool supports up to version {supported}.\nUpgrade the jig tool to read this metadata.")]
     UnsupportedSchema {
         name: String,
         found: u32,
@@ -98,41 +98,41 @@ pub enum BenchError {
     InvalidRepoSpec(String),
 
     // --- Lock errors ---
-    #[error("Another bench operation is in progress (lock held on {path}).\nWait for it to finish, or check for stale locks with: bench doctor")]
+    #[error("Another jig operation is in progress (lock held on {path}).\nWait for it to finish, or check for stale locks with: jig doctor")]
     LockContention { path: PathBuf },
 }
 
-impl BenchError {
+impl JigError {
     pub fn exit_code(&self) -> i32 {
         match self {
-            BenchError::LockContention { .. } => EXIT_LOCK,
+            JigError::LockContention { .. } => EXIT_LOCK,
             _ => EXIT_ERROR,
         }
     }
 
     pub fn error_kind(&self) -> &'static str {
         match self {
-            BenchError::BenchExists { .. } => "BenchExists",
-            BenchError::BenchNotFound { .. } => "BenchNotFound",
-            BenchError::VmAttached { .. } => "VmAttached",
-            BenchError::UnmergedWorkspaces { .. } => "UnmergedWorkspaces",
-            BenchError::VmAlreadyAttached { .. } => "VmAlreadyAttached",
-            BenchError::BenchAlreadyHasVm { .. } => "BenchAlreadyHasVm",
-            BenchError::NoVmAttached { .. } => "NoVmAttached",
-            BenchError::VmStartFailed { .. } => "VmStartFailed",
-            BenchError::RepoNameCollision { .. } => "RepoNameCollision",
-            BenchError::AmbiguousRepo { .. } => "AmbiguousRepo",
-            BenchError::UnsupportedSchema { .. } => "UnsupportedSchema",
-            BenchError::Io { .. } => "Io",
-            BenchError::TomlSerialize { .. } => "TomlSerialize",
-            BenchError::TomlParse { .. } => "TomlParse",
-            BenchError::Command { .. } => "Command",
-            BenchError::GitFailed { .. } => "GitFailed",
-            BenchError::SystemctlFailed { .. } => "SystemctlFailed",
-            BenchError::CopyFailed { .. } => "CopyFailed",
-            BenchError::Timeout { .. } => "Timeout",
-            BenchError::InvalidRepoSpec(_) => "InvalidRepoSpec",
-            BenchError::LockContention { .. } => "LockContention",
+            JigError::JigExists { .. } => "JigExists",
+            JigError::JigNotFound { .. } => "JigNotFound",
+            JigError::VmAttached { .. } => "VmAttached",
+            JigError::UnmergedWorkspaces { .. } => "UnmergedWorkspaces",
+            JigError::VmAlreadyAttached { .. } => "VmAlreadyAttached",
+            JigError::JigAlreadyHasVm { .. } => "JigAlreadyHasVm",
+            JigError::NoVmAttached { .. } => "NoVmAttached",
+            JigError::VmStartFailed { .. } => "VmStartFailed",
+            JigError::RepoNameCollision { .. } => "RepoNameCollision",
+            JigError::AmbiguousRepo { .. } => "AmbiguousRepo",
+            JigError::UnsupportedSchema { .. } => "UnsupportedSchema",
+            JigError::Io { .. } => "Io",
+            JigError::TomlSerialize { .. } => "TomlSerialize",
+            JigError::TomlParse { .. } => "TomlParse",
+            JigError::Command { .. } => "Command",
+            JigError::GitFailed { .. } => "GitFailed",
+            JigError::SystemctlFailed { .. } => "SystemctlFailed",
+            JigError::CopyFailed { .. } => "CopyFailed",
+            JigError::Timeout { .. } => "Timeout",
+            JigError::InvalidRepoSpec(_) => "InvalidRepoSpec",
+            JigError::LockContention { .. } => "LockContention",
         }
     }
 

@@ -1,4 +1,4 @@
-# Implementation Review: managed-benches
+# Implementation Review: managed-jigs
 
 **Reviewer**: Bryan Cantrill
 **Date**: 2026-05-18
@@ -23,11 +23,11 @@ attachments. The symlink is the single source of truth. This was the right
 call.
 
 **Item 5: Error messages with what/why/what-to-do.** Excellent. Every
-`BenchError` variant includes remediation:
+`JigError` variant includes remediation:
 
 ```
-Bench "my-feature" has VM vm-1 attached.
-Detach first: bench detach my-feature
+Jig "my-feature" has VM vm-1 attached.
+Detach first: jig detach my-feature
 ```
 
 This is the error message standard I asked for. The implementation delivers it
@@ -40,8 +40,8 @@ for programmatic error handling. Good.
 **Item 7: Atomic TOML writes.** **Not implemented.** More on this below.
 
 **Item 8: Source repo locking.** Adopted. `lock::source_repo_lock_path` creates
-a lock file at `<source>/.git/bench-merge.lock`. The temp remote name is unique
-per invocation (`bench-merge-<name>-<pid>`). Both concerns from my review are
+a lock file at `<source>/.git/jig-merge.lock`. The temp remote name is unique
+per invocation (`jig-merge-<name>-<pid>`). Both concerns from my review are
 addressed.
 
 **Item 9: Unmerged work warnings.** Adopted. `destroy.rs:49-69` checks for
@@ -56,7 +56,7 @@ intent log records the in-flight operation, the PID, and the phase. On startup,
 if a stale intent is found (PID no longer alive), recovery runs automatically.
 This is the right approach.
 
-**New item: `bench doctor`.** Adopted. The implementation checks for orphaned
+**New item: `jig doctor`.** Adopted. The implementation checks for orphaned
 data directories, orphaned metadata, broken symlinks, stale attachments, and
 stale intent logs. This is the consistency check I wanted.
 
@@ -71,17 +71,17 @@ not do this:
 
 ```rust
 // helpers::write_meta (mod.rs:84)
-std::fs::write(&paths.meta_file, content).map_err(|e| BenchError::Io {
-    context: format!("writing metadata for bench \"{}\"", name),
+std::fs::write(&paths.meta_file, content).map_err(|e| JigError::Io {
+    context: format!("writing metadata for jig \"{}\"", name),
     source: e,
 })?;
 ```
 
 `std::fs::write` truncates and rewrites the file in place. If the process is
 killed between truncation and write completion, the metadata file is empty or
-partial. The next `read_meta` call will fail with a parse error. The bench
+partial. The next `read_meta` call will fail with a parse error. The jig
 still exists (data directory is intact) but the tool cannot read its metadata.
-The user must manually reconstruct the TOML file or lose the bench.
+The user must manually reconstruct the TOML file or lose the jig.
 
 The fix is trivial and I described it in my first review. I described it again
 here because it is the single most important correctness issue in the
@@ -92,15 +92,15 @@ implementation and it remains unaddressed.
 The intent log is a single file at `<root>/.intent`. Every operation writes to
 it. This means:
 
-**Concurrent operations clobber each other.** `bench create foo` writes an
-intent. Concurrently, `bench create bar` writes an intent. The second write
-overwrites the first. If `bench create foo` crashes, its intent is gone.
+**Concurrent operations clobber each other.** `jig create foo` writes an
+intent. Concurrently, `jig create bar` writes an intent. The second write
+overwrites the first. If `jig create foo` crashes, its intent is gone.
 
-This is a real scenario. Consider a script that creates multiple benches:
+This is a real scenario. Consider a script that creates multiple jigs:
 
 ```bash
-bench create feature-a --repo ... &
-bench create feature-b --repo ... &
+jig create feature-a --repo ... &
+jig create feature-b --repo ... &
 wait
 ```
 
@@ -108,16 +108,16 @@ The two creates run concurrently. They do not conflict on any lock (create
 does not acquire the global lock). But they both write to `.intent`, and one
 will lose.
 
-**Fix:** Use per-operation intent files. Name them with the bench name and PID:
+**Fix:** Use per-operation intent files. Name them with the jig name and PID:
 `.intent.create.feature-a.12345`. On startup, scan for all `.intent.*` files
 with dead PIDs.
 
-## 3. `bench doctor` diagnoses but does not repair
+## 3. `jig doctor` diagnoses but does not repair
 
 The doctor command is read-only:
 
 ```rust
-pub fn run(config: &Config, format: &OutputFormat) -> Result<(), BenchError> {
+pub fn run(config: &Config, format: &OutputFormat) -> Result<(), JigError> {
     let mut issues = Vec::new();
     // ... collect issues ...
     let output = DoctorOutput { issues };
@@ -146,7 +146,7 @@ The logging system is well-configured:
 
 ```rust
 // logging.rs
-let file_appender = tracing_appender::rolling::daily(&log_dir, "bench.log");
+let file_appender = tracing_appender::rolling::daily(&log_dir, "jig.log");
 let file_layer = tracing_subscriber::fmt::layer()
     .json()
     .with_writer(file_appender);
@@ -156,31 +156,31 @@ JSON structured logs to a daily rolling file. This is exactly what I asked for.
 Commands log their major actions:
 
 ```rust
-tracing::info!(bench = name, vm = vm_name, "VM attached to bench");
+tracing::info!(jig = name, vm = vm_name, "VM attached to jig");
 ```
 
 Good. But there is no operation correlation. If I look at the log file, I see
-a sequence of events from multiple bench invocations interleaved. There is no
-way to group "these five log lines came from the same `bench attach` call."
+a sequence of events from multiple jig invocations interleaved. There is no
+way to group "these five log lines came from the same `jig attach` call."
 
 **Fix:** Generate a random operation ID at the start of each invocation and
 include it in every log span:
 
 ```rust
 let op_id = uuid::Uuid::new_v4().to_string();
-let span = tracing::info_span!("bench", op_id = %op_id);
+let span = tracing::info_span!("jig", op_id = %op_id);
 let _guard = span.enter();
 ```
 
 Now every log line from a single invocation shares an `op_id`. When debugging
-"what happened to my-feature at 2 AM," you can filter by bench name to find the
+"what happened to my-feature at 2 AM," you can filter by jig name to find the
 relevant operation, then filter by `op_id` to see every step of that operation.
 
 ## 5. The destroy command deletes its own lock file
 
 ```rust
 // destroy.rs:37-38
-let lock_path = lock::bench_lock_path(&config.root, name);
+let lock_path = lock::jig_lock_path(&config.root, name);
 let _lock = FileLock::try_acquire(&lock_path)?;
 
 // ... later ...
@@ -196,40 +196,40 @@ descriptor is still open. But any *new* process that tries to lock the same path
 will create a *new* file, which is a different inode, so the lock provides no
 mutual exclusion against the destroy that is still in progress.
 
-In practice this is unlikely to matter — the bench is being destroyed, so
+In practice this is unlikely to matter — the jig is being destroyed, so
 concurrent operations on it are already undefined. But it is sloppy. Either
 delete the lock file *after* dropping the lock (move it after the `_lock`
-goes out of scope), or do not delete it at all and let `bench doctor` clean up
+goes out of scope), or do not delete it at all and let `jig doctor` clean up
 stale lock files.
 
-## 6. `bench destroy` reads meta before acquiring the lock
+## 6. `jig destroy` reads meta before acquiring the lock
 
 ```rust
 // destroy.rs:34
 let _meta = helpers::read_meta(&config.root, name)?;
 
 // destroy.rs:37-38
-let lock_path = lock::bench_lock_path(&config.root, name);
+let lock_path = lock::jig_lock_path(&config.root, name);
 let _lock = FileLock::try_acquire(&lock_path)?;
 ```
 
 The metadata is read *before* the lock is acquired. Between the read and the
 lock acquisition, another process could modify or delete the metadata. This
-is a TOCTOU: the destroy command validates that the bench exists, then acquires
-the lock, but the bench might have been destroyed by a concurrent process in
+is a TOCTOU: the destroy command validates that the jig exists, then acquires
+the lock, but the jig might have been destroyed by a concurrent process in
 the window between.
 
 In practice, this is unlikely (you would have to run two destroys on the same
-bench simultaneously). But the fix is trivial: acquire the lock first, then
+jig simultaneously). But the fix is trivial: acquire the lock first, then
 read the metadata.
 
-The attach command gets this right — it acquires the global lock and per-bench
+The attach command gets this right — it acquires the global lock and per-jig
 lock before reading metadata.
 
 ## 7. Error context in `create.rs`
 
 ```rust
-std::fs::create_dir_all(&cache_dir).map_err(|e| BenchError::Io {
+std::fs::create_dir_all(&cache_dir).map_err(|e| JigError::Io {
     context: format!("creating repo cache directory"),
     source: e,
 })?;
@@ -239,10 +239,10 @@ The context string says "creating repo cache directory" but does not include the
 path. Compare with the other error contexts in the same file:
 
 ```rust
-context: format!("creating directory tree for bench \"{}\"", name),
+context: format!("creating directory tree for jig \"{}\"", name),
 ```
 
-This one includes the bench name, which helps. The cache directory error should
+This one includes the jig name, which helps. The cache directory error should
 include the path:
 
 ```rust
@@ -258,18 +258,18 @@ directory the error is about.
 I noted in my three-tool review that there is a conceptual race between shelve
 and attach. Looking at the implementation:
 
-- `shelve` acquires per-bench exclusive lock, checks VM attachment via
-  `find_vm_for_bench` (reads symlinks without global lock), clears ephemeral,
+- `shelve` acquires per-jig exclusive lock, checks VM attachment via
+  `find_vm_for_jig` (reads symlinks without global lock), clears ephemeral,
   writes metadata.
-- `attach` acquires global lock, acquires per-bench lock, etc.
+- `attach` acquires global lock, acquires per-jig lock, etc.
 
-Because `attach` acquires the per-bench lock, it will block if shelve is
-running. And because shelve acquires the per-bench lock, it will block if
+Because `attach` acquires the per-jig lock, it will block if shelve is
+running. And because shelve acquires the per-jig lock, it will block if
 attach holds it. So the mutual exclusion is maintained — but only because
-attach happens to acquire the per-bench lock early in its sequence.
+attach happens to acquire the per-jig lock early in its sequence.
 
 This is fragile. If anyone reorders the lock acquisition in `attach` (e.g.,
-moves the per-bench lock acquisition to after the symlink creation for
+moves the per-jig lock acquisition to after the symlink creation for
 "performance"), the race opens up. The correctness of shelve depends on an
 implementation detail of attach that is not documented or enforced.
 
@@ -280,12 +280,12 @@ dependency.
 ## 9. `scan_vm_attachments` does not validate symlink targets
 
 ```rust
-pub fn scan_vm_attachments(config: &Config) -> Result<HashMap<String, String>, BenchError> {
+pub fn scan_vm_attachments(config: &Config) -> Result<HashMap<String, String>, JigError> {
     // ...
     if let Ok(target) = std::fs::read_link(&path) {
-        if let Some(bench_name) = target.file_name().and_then(|n| n.to_str()) {
+        if let Some(jig_name) = target.file_name().and_then(|n| n.to_str()) {
             if let Some(vm_name) = path.file_name().and_then(|n| n.to_str()) {
-                map.insert(bench_name.to_string(), vm_name.to_string());
+                map.insert(jig_name.to_string(), vm_name.to_string());
             }
         }
     }
@@ -293,23 +293,23 @@ pub fn scan_vm_attachments(config: &Config) -> Result<HashMap<String, String>, B
 }
 ```
 
-The function extracts the bench name from the symlink target's filename. It
-does not verify that the target actually points into the bench data directory.
-A symlink at `/var/lib/bench-mounts/vm-1` pointing to `/tmp/not-a-bench/foo`
-would be scanned, and the function would report that bench "foo" is attached
+The function extracts the jig name from the symlink target's filename. It
+does not verify that the target actually points into the jig data directory.
+A symlink at `/var/lib/jig-mounts/vm-1` pointing to `/tmp/not-a-jig/foo`
+would be scanned, and the function would report that jig "foo" is attached
 to vm-1.
 
 This is the metadata/reality divergence I warned about in my design review.
 The symlink is the source of truth — but only if it actually points to a valid
-bench data directory. The scan should verify:
+jig data directory. The scan should verify:
 
 ```rust
 if target.starts_with(&config.root.join("data")) {
-    // valid bench attachment
+    // valid jig attachment
 }
 ```
 
-`bench doctor` does check for symlinks pointing to non-bench directories. But
+`jig doctor` does check for symlinks pointing to non-jig directories. But
 the regular scan used by all other commands does not. A stray symlink in the
 mount directory could cause confusing behavior.
 
@@ -329,7 +329,7 @@ The outstanding issues, in priority order:
    operations.
 4. **Doctor does not repair** — add `--fix` for automatable issues.
 5. **Symlink target validation** — scan_vm_attachments should verify targets
-   point into the bench data directory.
+   point into the jig data directory.
 6. **Lock ordering not documented** — the correctness of shelve depends on
    attach's lock ordering, which is implicit.
 

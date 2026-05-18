@@ -5,20 +5,20 @@ use std::path::{Path, PathBuf};
 /// Current schema version. Reject files with schema > CURRENT_SCHEMA.
 pub const CURRENT_SCHEMA: u32 = 1;
 
-/// On-disk metadata schema. One file per bench at meta/<name>.toml.
+/// On-disk metadata schema. One file per jig at meta/<name>.toml.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BenchMeta {
+pub struct JigMeta {
     pub schema: u32,
-    pub bench: BenchInfo,
+    pub jig: JigInfo,
     pub repos: Vec<RepoSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BenchInfo {
+pub struct JigInfo {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    pub state: BenchState,
+    pub state: JigState,
     pub created: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_active: Option<DateTime<Utc>>,
@@ -28,16 +28,16 @@ pub struct BenchInfo {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum BenchState {
+pub enum JigState {
     Active,
     Shelved,
 }
 
-impl std::fmt::Display for BenchState {
+impl std::fmt::Display for JigState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            BenchState::Active => write!(f, "active"),
-            BenchState::Shelved => write!(f, "shelved"),
+            JigState::Active => write!(f, "active"),
+            JigState::Shelved => write!(f, "shelved"),
         }
     }
 }
@@ -57,9 +57,9 @@ pub struct RepoFlag {
     pub explicit_name: Option<String>,
 }
 
-/// All resolved paths for a bench, computed from config.
+/// All resolved paths for a jig, computed from config.
 #[derive(Debug, Clone)]
-pub struct BenchPaths {
+pub struct JigPaths {
     #[allow(dead_code)]
     pub root: PathBuf,
     pub meta_file: PathBuf,
@@ -72,10 +72,10 @@ pub struct BenchPaths {
     pub prompt: PathBuf,
 }
 
-impl BenchPaths {
+impl JigPaths {
     pub fn new(root: &Path, name: &str) -> Self {
         let data_dir = root.join("data").join(name);
-        BenchPaths {
+        JigPaths {
             root: root.to_owned(),
             meta_file: root.join("meta").join(format!("{name}.toml")),
             repos_writable: data_dir.join("repos").join("writable"),
@@ -88,7 +88,7 @@ impl BenchPaths {
         }
     }
 
-    /// Create the full directory tree for a new bench.
+    /// Create the full directory tree for a new jig.
     pub fn create_dirs(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.repos_writable)?;
         std::fs::create_dir_all(&self.repos_readonly)?;
@@ -103,7 +103,7 @@ impl BenchPaths {
 /// We find mode by scanning from the right: the rightmost segment that is
 /// "rw" or "ro" is the mode delimiter. Everything to its left is the source,
 /// everything to its right (if any) is the explicit name.
-pub fn parse_repo_flag(value: &str) -> Result<RepoFlag, crate::error::BenchError> {
+pub fn parse_repo_flag(value: &str) -> Result<RepoFlag, crate::error::JigError> {
     // Try 3-part split first: <…>:<mode>:<name>
     if let Some((rest, name)) = value.rsplit_once(':') {
         if let Some((source, mode)) = rest.rsplit_once(':') {
@@ -125,7 +125,7 @@ pub fn parse_repo_flag(value: &str) -> Result<RepoFlag, crate::error::BenchError
         }
     }
 
-    Err(crate::error::BenchError::InvalidRepoSpec(format!(
+    Err(crate::error::JigError::InvalidRepoSpec(format!(
         "Invalid repo spec: \"{value}\"\n\
          Expected: <source>:<mode> or <source>:<mode>:<name>\n  \
          where mode is 'rw' or 'ro'\n\
@@ -147,7 +147,7 @@ pub fn derive_repo_name(source: &str) -> String {
     let name = basename.strip_suffix(".git").unwrap_or(basename);
 
     // "." and ".." are not usable as directory names — resolve via canonicalize
-    // so that "." becomes the actual directory name (e.g. "managed-benches").
+    // so that "." becomes the actual directory name (e.g. "managed-jigs").
     if name == "." || name == ".." {
         if let Ok(canonical) = std::path::Path::new(source).canonicalize() {
             if let Some(file_name) = canonical.file_name() {
@@ -286,13 +286,13 @@ mod tests {
     }
 
     #[test]
-    fn test_bench_meta_roundtrip() {
-        let meta = BenchMeta {
+    fn test_jig_meta_roundtrip() {
+        let meta = JigMeta {
             schema: CURRENT_SCHEMA,
-            bench: BenchInfo {
-                name: "test-bench".to_string(),
-                description: Some("A test bench".to_string()),
-                state: BenchState::Active,
+            jig: JigInfo {
+                name: "test-jig".to_string(),
+                description: Some("A test jig".to_string()),
+                state: JigState::Active,
                 created: Utc::now(),
                 last_active: Some(Utc::now()),
                 last_merged: None,
@@ -305,34 +305,34 @@ mod tests {
         };
 
         let serialized = toml::to_string(&meta).unwrap();
-        let deserialized: BenchMeta = toml::from_str(&serialized).unwrap();
+        let deserialized: JigMeta = toml::from_str(&serialized).unwrap();
         assert_eq!(deserialized.schema, meta.schema);
-        assert_eq!(deserialized.bench.name, meta.bench.name);
-        assert_eq!(deserialized.bench.state, meta.bench.state);
+        assert_eq!(deserialized.jig.name, meta.jig.name);
+        assert_eq!(deserialized.jig.state, meta.jig.state);
         assert_eq!(deserialized.repos.len(), 1);
         assert_eq!(deserialized.repos[0].name, "my-repo");
     }
 
     #[test]
-    fn test_bench_paths_construction() {
-        let root = Path::new("/tmp/benches");
-        let paths = BenchPaths::new(root, "test");
-        assert_eq!(paths.data_dir, PathBuf::from("/tmp/benches/data/test"));
+    fn test_jig_paths_construction() {
+        let root = Path::new("/tmp/jigs");
+        let paths = JigPaths::new(root, "test");
+        assert_eq!(paths.data_dir, PathBuf::from("/tmp/jigs/data/test"));
         assert_eq!(
             paths.meta_file,
-            PathBuf::from("/tmp/benches/meta/test.toml")
+            PathBuf::from("/tmp/jigs/meta/test.toml")
         );
         assert_eq!(
             paths.repos_writable,
-            PathBuf::from("/tmp/benches/data/test/repos/writable")
+            PathBuf::from("/tmp/jigs/data/test/repos/writable")
         );
         assert_eq!(
             paths.repos_readonly,
-            PathBuf::from("/tmp/benches/data/test/repos/readonly")
+            PathBuf::from("/tmp/jigs/data/test/repos/readonly")
         );
         assert_eq!(
             paths.ephemeral,
-            PathBuf::from("/tmp/benches/data/test/ephemeral")
+            PathBuf::from("/tmp/jigs/data/test/ephemeral")
         );
     }
 

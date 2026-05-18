@@ -1,4 +1,4 @@
-# MicroVM managed benches
+# MicroVM managed jigs
 
 ## Problem
 
@@ -8,35 +8,35 @@ There are too many manual shell commands that have to be mediated by an agent
 to be useful.
 
 VMs are expensive resources. With only a handful available, they must be shared
-across many concurrent workstreams. The bench abstraction decouples persistent
+across many concurrent workstreams. The jig abstraction decouples persistent
 workspace state from ephemeral VM compute, so workstreams can far outnumber
 VMs.
 
 ## Overview
 
-A **bench** is a persistent directory tree on the host (naomi) that holds
+A **jig** is a persistent directory tree on the host (naomi) that holds
 everything needed for a workstream: source repositories, agent prompts,
 configuration, and output artifacts. A **microVM** is ephemeral compute that
-can be attached to a bench on demand via virtiofs. When the VM detaches, the
-bench retains all state on disk.
+can be attached to a jig on demand via virtiofs. When the VM detaches, the
+jig retains all state on disk.
 
 ## Configuration
 
-The bench tool reads configuration from `~/.config/bench/config.toml` (or
-`$XDG_CONFIG_HOME/bench/config.toml` if set). Command-line flags override
+The jig tool reads configuration from `~/.config/jig/config.toml` (or
+`$XDG_CONFIG_HOME/jig/config.toml` if set). Command-line flags override
 config file values. Environment variables override the config file but are
 overridden by flags.
 
 ```toml
-# ~/.config/bench/config.toml
-root = "~/benches"                           # bench root directory
-mount_dir = "/var/lib/bench-mounts"          # symlink directory for VM mounts
+# ~/.config/jig/config.toml
+root = "~/jigs"                           # jig root directory
+mount_dir = "/var/lib/jig-mounts"          # symlink directory for VM mounts
 ```
 
 | Setting     | Flag           | Env var           | Default                    |
 |-------------|----------------|-------------------|----------------------------|
-| `root`      | `--root`       | `BENCH_ROOT`      | `~/benches`                |
-| `mount_dir` | `--mount-dir`  | `BENCH_MOUNT_DIR` | `/var/lib/bench-mounts`    |
+| `root`      | `--root`       | `JIG_ROOT`      | `~/jigs`                |
+| `mount_dir` | `--mount-dir`  | `JIG_MOUNT_DIR` | `/var/lib/jig-mounts`    |
 
 Resolution order (highest priority first): flag > env var > config file >
 default.
@@ -46,18 +46,18 @@ writes to the config file.
 
 ## Directory layout
 
-All benches live under the configured root directory (default: `~/benches`).
+All jigs live under the configured root directory (default: `~/jigs`).
 The root may be on a dedicated btrfs volume to enable reflink copies.
 
 The layout separates host-only metadata from VM-visible data. Metadata is
 never mounted into a VM and cannot be read or modified by sandboxed agents.
 
 ```
-<bench-root>/
+<jig-root>/
   meta/
-    <bench-name>.toml    # one file per bench -- host-only metadata
+    <jig-name>.toml    # one file per jig -- host-only metadata
   data/
-    <bench-name>/        # this subtree is mounted into the VM
+    <jig-name>/        # this subtree is mounted into the VM
       prompt.md          # agent task prompt
       repos/
         readonly/        # repos agents must not modify
@@ -72,31 +72,31 @@ never mounted into a VM and cannot be read or modified by sandboxed agents.
     repos/               # shared bare clone cache (by URL hash)
 ```
 
-The `meta/` directory is a flat set of TOML files, one per bench. This makes
-it fast to scan, filter, and search across all benches without traversing into
-data directories. `bench list` reads only this directory.
+The `meta/` directory is a flat set of TOML files, one per jig. This makes
+it fast to scan, filter, and search across all jigs without traversing into
+data directories. `jig list` reads only this directory.
 
-The `data/<bench-name>/` subtree is what gets mounted into the VM at `/bench`.
+The `data/<jig-name>/` subtree is what gets mounted into the VM at `/jig`.
 It contains only files the agents need to access.
 
 The host-side path to a file in a writable repo is deep (e.g.,
-`~/benches/data/my-bench/repos/writable/my-project/src/main.rs`). This is a
+`~/jigs/data/my-jig/repos/writable/my-project/src/main.rs`). This is a
 deliberate trade-off: the structure makes the layout self-documenting and
-enables the bench tool to reason about repos mechanically. `bench status`
+enables the jig tool to reason about repos mechanically. `jig status`
 prints full repo paths for easy copy-paste, and shell completions mitigate
 the typing cost.
 
-### meta/\<bench-name\>.toml
+### meta/\<jig-name\>.toml
 
 ```toml
 schema = 1                 # metadata schema version
-[bench]
+[jig]
 name = "my-feature"
 description = "fix auth token refresh bug in session middleware"
 state = "active"           # "active" | "shelved"
 created = "2026-05-16T..."
 last_active = "2026-05-16T..."   # last time state became active
-last_merged = "2026-05-17T..."   # last successful bench merge (optional)
+last_merged = "2026-05-17T..."   # last successful jig merge (optional)
 
 [[repos]]
 name = "my-project"
@@ -118,30 +118,30 @@ remain readable without migration.
 
 All fields are required except `description`, `last_active`, and
 `last_merged` (all optional). `description` is a short one-line
-human-readable summary of the bench's purpose, used by `bench list`.
-`last_active` is updated whenever the bench transitions to active state
-(including on creation). `last_merged` is updated on each successful `bench
-merge`. These timestamps enable queries like "benches inactive for more than
+human-readable summary of the jig's purpose, used by `jig list`.
+`last_active` is updated whenever the jig transitions to active state
+(including on creation). `last_merged` is updated on each successful `jig
+merge`. These timestamps enable queries like "jigs inactive for more than
 a week" for cleanup decisions.
 
 `source` may be either a local absolute path or a URL. When a URL is
-provided, the tool clones the repo on bench creation and caches the bare
-clone under `<bench-root>/.cache/repos/` keyed by a hash of the URL for
-reuse across benches.
+provided, the tool clones the repo on jig creation and caches the bare
+clone under `<jig-root>/.cache/repos/` keyed by a hash of the URL for
+reuse across jigs.
 
 VM attachment is **not** recorded in metadata. The symlinks at
-`/var/lib/bench-mounts/` are the single source of truth for which VM is
-attached to which bench. See "VM attachment" below.
+`/var/lib/jig-mounts/` are the single source of truth for which VM is
+attached to which jig. See "VM attachment" below.
 
 ### prompt.md
 
-Lives inside the data directory at `data/<bench-name>/prompt.md` so agents in
+Lives inside the data directory at `data/<jig-name>/prompt.md` so agents in
 the VM can read it. Follow-up prompts generated by agents during execution are
 stored alongside it as `prompt-followup-<n>.md`.
 
-## Bench lifecycle
+## Jig lifecycle
 
-A bench is always in exactly one of two states:
+A jig is always in exactly one of two states:
 
 | State    | What is preserved                                        | What is deleted |
 |----------|----------------------------------------------------------|-----------------|
@@ -151,49 +151,49 @@ A bench is always in exactly one of two states:
 Transitions are manual only, via CLI commands:
 
 ```
-active  --[bench shelve]---> shelved
-shelved --[bench attach]---> active  (implicit activation)
+active  --[jig shelve]---> shelved
+shelved --[jig attach]---> active  (implicit activation)
 ```
 
-A VM may only be attached to an **active** bench. Attaching a VM to a
-shelved bench implicitly activates it first. Shelving or destroying a bench
+A VM may only be attached to an **active** jig. Attaching a VM to a
+shelved jig implicitly activates it first. Shelving or destroying a jig
 that has a VM attached is an error -- detach the VM first. (Attachment is
 determined by checking symlinks, not metadata.)
 
 ## VM attachment
 
-A bench is exposed to a VM as a virtiofs share. The host sees all filesystem
+A jig is exposed to a VM as a virtiofs share. The host sees all filesystem
 changes in real time, which enables host-side monitoring of agent progress.
 
 ### Architecture
 
 VMs are managed by the NixOS microvm module. Their NixOS configuration is
-immutable -- it is not regenerated when benches are swapped. Instead, each VM's
+immutable -- it is not regenerated when jigs are swapped. Instead, each VM's
 virtiofs source is declared as a fixed path:
 
 ```
-/var/lib/bench-mounts/<vm-name>     # symlink managed by bench tool
+/var/lib/jig-mounts/<vm-name>     # symlink managed by jig tool
 ```
 
-The bench tool manages this symlink to point at the active bench's data
-directory (`<bench-root>/data/<bench-name>/`). Swapping benches means updating
+The jig tool manages this symlink to point at the active jig's data
+directory (`<jig-root>/data/<jig-name>/`). Swapping jigs means updating
 the symlink and restarting the VM. virtiofsd resolves the symlink at startup,
 so the Nix configuration never changes.
 
-The NixOS guest configuration mounts the virtiofs share at `/bench` on boot.
-The guest does not need to know which bench is attached.
+The NixOS guest configuration mounts the virtiofs share at `/jig` on boot.
+The guest does not need to know which jig is attached.
 
 ### Constraints
 
-- A bench may have at most one VM attached at a time.
-- A VM may serve exactly one bench at a time.
-- Attaching a VM to a bench that is already attached to a different VM is an
+- A jig may have at most one VM attached at a time.
+- A VM may serve exactly one jig at a time.
+- Attaching a VM to a jig that is already attached to a different VM is an
   error. Detach first.
 
 ### What the VM sees
 
 ```
-/bench/
+/jig/
   prompt.md
   repos/
     readonly/
@@ -206,8 +206,8 @@ The guest does not need to know which bench is attached.
 No host metadata is visible inside the VM. The entire share is mounted
 read-write. Read-only vs. writable repos are distinguished by directory
 structure (`repos/readonly/` vs. `repos/writable/`), not by mount-level
-permissions. Since repos in the bench are copies, not originals, accidental
-writes to a read-only repo are recoverable by re-creating the bench.
+permissions. Since repos in the jig are copies, not originals, accidental
+writes to a read-only repo are recoverable by re-creating the jig.
 
 ## Agent workspaces
 
@@ -228,7 +228,7 @@ VM.
 
 ## Agent contract
 
-The bench tool's responsibility ends at placing files in the correct layout.
+The jig tool's responsibility ends at placing files in the correct layout.
 Launching agents, setting up terminal sessions, and orchestrating work are
 handled by separate bootstrap tooling (outside the scope of this spec). The
 contract below defines what agents can rely on and what they are responsible
@@ -238,59 +238,59 @@ for.
 
 | Path                        | Contents                                    |
 |-----------------------------|---------------------------------------------|
-| `/bench/prompt.md`          | The task description (read-only by convention) |
-| `/bench/repos/writable/`   | Repos the agent may modify                  |
-| `/bench/repos/readonly/`   | Reference repos (read-only by convention)   |
-| `/bench/artifacts/`         | Output artifacts the agent produces         |
-| `/bench/workspaces/`        | jj workspaces (one per agent per repo)      |
-| `/bench/ephemeral/`         | Scratch space, cleared on shelve            |
+| `/jig/prompt.md`          | The task description (read-only by convention) |
+| `/jig/repos/writable/`   | Repos the agent may modify                  |
+| `/jig/repos/readonly/`   | Reference repos (read-only by convention)   |
+| `/jig/artifacts/`         | Output artifacts the agent produces         |
+| `/jig/workspaces/`        | jj workspaces (one per agent per repo)      |
+| `/jig/ephemeral/`         | Scratch space, cleared on shelve            |
 
-These paths are stable across all benches. An agent does not need to know
-which bench it is in or which VM it is running on.
+These paths are stable across all jigs. An agent does not need to know
+which jig it is in or which VM it is running on.
 
-`prompt.md` is a copy placed by `bench create`; the original remains wherever
+`prompt.md` is a copy placed by `jig create`; the original remains wherever
 the user authored it. The mount is read-write so the file is technically
 modifiable by the agent, but this is harmless — it is a copy, and re-creating
-the bench restores it. Agents should treat it as read-only.
+the jig restores it. Agents should treat it as read-only.
 
 ### Agent responsibilities
 
-- **Read the prompt** at `/bench/prompt.md` to discover its task.
-- **Discover repos** by listing `/bench/repos/writable/` (repos to modify)
-  and `/bench/repos/readonly/` (reference material). The prompt should
+- **Read the prompt** at `/jig/prompt.md` to discover its task.
+- **Discover repos** by listing `/jig/repos/writable/` (repos to modify)
+  and `/jig/repos/readonly/` (reference material). The prompt should
   indicate which repos are relevant to the task, but the directory listing
   is the definitive source.
 - **Create its own jj workspace** for each writable repo it intends to
   modify, using `jj workspace add` under
-  `/bench/workspaces/<workspace-name>/`. Workspace naming convention:
+  `/jig/workspaces/<workspace-name>/`. Workspace naming convention:
   `<repo-name>-<agent-id>`. An agent working across multiple repos creates
   one workspace per repo.
 - **Commit work to the jj repo.** Progress is only visible to the host if
   it is committed. The host measures progress by inspecting jj revisions;
   uncommitted working-copy changes are not observable from outside the VM.
-- **Write output artifacts** to `/bench/artifacts/` if the task produces
+- **Write output artifacts** to `/jig/artifacts/` if the task produces
   deliverables beyond code changes.
 
 ### What agents must not assume
 
 - No network access (VMs may be air-gapped).
-- No git remotes in the repo (they are stripped at bench creation).
+- No git remotes in the repo (they are stripped at jig creation).
 - No knowledge of the host filesystem layout.
 - No other agent is or isn't running concurrently (the workspace provides
   isolation regardless).
 
 ### Out of scope
 
-The bench tool does not track whether an agent is running, finished, or
+The jig tool does not track whether an agent is running, finished, or
 failed. It has no concept of task completion. Detecting agent status,
 signaling completion, and orchestrating retries are the responsibility of a
-higher-level orchestration layer (outside the scope of this spec). The bench
+higher-level orchestration layer (outside the scope of this spec). The jig
 tool measures *progress* (via jj revision history) but not *outcome*.
 
-## Creating a bench
+## Creating a jig
 
 ```
-bench create <name> \
+jig create <name> \
   --description "fix auth token refresh bug in session middleware" \
   --repo /path/to/local/repo:rw \
   --repo https://github.com/org/docs.git:ro \
@@ -315,8 +315,8 @@ any `.git` suffix): `/home/mike/repos/my-project` becomes `my-project`,
 the same name, creation fails with an error listing the collision and
 suggesting the `<source>:<mode>:<name>` syntax to disambiguate.
 
-Steps performed by `bench create`:
-1. Create the data directory tree at `<bench-root>/data/<name>/`.
+Steps performed by `jig create`:
+1. Create the data directory tree at `<jig-root>/data/<name>/`.
 2. For each repo:
    - If local path: create a reflink copy (`cp --reflink=auto`) into
      `data/<name>/repos/writable/<repo-name>/` or
@@ -326,26 +326,26 @@ Steps performed by `bench create`:
      appropriate `repos/writable/` or `repos/readonly/` subdirectory.
 3. For writable repos, initialize a jj repo (`jj git init --colocate`) if not
    already present.
-4. Remove any git remotes from the bench copy. The bench copy must not contain
+4. Remove any git remotes from the jig copy. The jig copy must not contain
    references to host paths or upstream URLs — the source relationship is
-   recorded only in bench metadata (`meta/<name>.toml`), never in the repo's
+   recorded only in jig metadata (`meta/<name>.toml`), never in the repo's
    git config. This prevents leaking host filesystem information into the VM
    and avoids dangling remote references that don't resolve inside the guest.
-5. Copy the prompt file into the bench as `data/<name>/prompt.md`.
+5. Copy the prompt file into the jig as `data/<name>/prompt.md`.
 6. Write `meta/<name>.toml` with state set to `active`.
 
 Creation is atomic: if any step fails, the partially-created data directory is
 deleted and the error is reported. The repo cache is not affected by rollback
-(it is shared infrastructure, not part of the bench). The user retries with
+(it is shared infrastructure, not part of the jig). The user retries with
 the same command; cached repos make subsequent attempts fast.
 
-## Forking a bench
+## Forking a jig
 
 ```
-bench fork <existing-name> <new-name> [--description "..."]
+jig fork <existing-name> <new-name> [--description "..."]
 ```
 
-Creates an independent copy of an existing bench. This is useful for trying
+Creates an independent copy of an existing jig. This is useful for trying
 multiple approaches from the same starting point without re-running expensive
 setup or losing agent progress.
 
@@ -361,7 +361,7 @@ Steps:
    upstream repos as the original.
 
 Forking is a host-side filesystem operation on the data directory. It is safe
-regardless of whether the source bench has a VM attached — the VM's virtiofs
+regardless of whether the source jig has a VM attached — the VM's virtiofs
 share is unaffected because the fork creates a new directory, not modifying the
 original.
 
@@ -369,23 +369,23 @@ If `<new-name>` already exists, the command fails with an error. Forking is
 atomic: if the copy fails partway through, the partially-created data directory
 and metadata file are cleaned up.
 
-## Destroying a bench
+## Destroying a jig
 
 ```
-bench destroy <bench-name> [--force]
+jig destroy <jig-name> [--force]
 ```
 
-Permanently deletes a bench's data directory and metadata file. This is
+Permanently deletes a jig's data directory and metadata file. This is
 irreversible.
 
 Steps:
-1. Validate: no VM is attached to this bench (check symlinks). If one is,
+1. Validate: no VM is attached to this jig (check symlinks). If one is,
    error — detach first.
 2. Check for unmerged workspaces (workspaces containing revisions that have
    not been merged back to their source repos). If any exist, print a warning
    listing them and abort unless `--force` is provided.
-3. Delete `<bench-root>/data/<bench-name>/`.
-4. Delete `<bench-root>/meta/<bench-name>.toml`.
+3. Delete `<jig-root>/data/<jig-name>/`.
+4. Delete `<jig-root>/meta/<jig-name>.toml`.
 
 With `--force`, step 2 warnings are printed but do not prevent deletion.
 Without `--force`, the user must explicitly acknowledge data loss when
@@ -394,60 +394,60 @@ unmerged work exists.
 ## Attaching a VM
 
 ```
-bench attach <bench-name> <vm-name>
+jig attach <jig-name> <vm-name>
 ```
 
 Steps:
 1. Acquire the global attach/detach lock (see "Concurrency" below).
-2. Validate: the bench exists. If shelved, activate it.
-3. Validate: the VM is not currently attached to a bench (check whether a
-   symlink exists at `/var/lib/bench-mounts/<vm-name>` and points to a valid
-   bench data directory). If it is attached, error with a message naming the
-   current bench.
-4. Validate: no other VM is already attached to this bench (scan all symlinks
-   in `/var/lib/bench-mounts/` to check none point at this bench's data
+2. Validate: the jig exists. If shelved, activate it.
+3. Validate: the VM is not currently attached to a jig (check whether a
+   symlink exists at `/var/lib/jig-mounts/<vm-name>` and points to a valid
+   jig data directory). If it is attached, error with a message naming the
+   current jig.
+4. Validate: no other VM is already attached to this jig (scan all symlinks
+   in `/var/lib/jig-mounts/` to check none point at this jig's data
    directory). If one is, error.
 5. Stop the VM's systemd unit (`microvm@<vm-name>.service`).
-6. Create the symlink at `/var/lib/bench-mounts/<vm-name>` pointing to
-   `<bench-root>/data/<bench-name>/`. Use atomic symlink replacement
+6. Create the symlink at `/var/lib/jig-mounts/<vm-name>` pointing to
+   `<jig-root>/data/<jig-name>/`. Use atomic symlink replacement
    (`symlink()` to a temp path + `rename()` over the target) to avoid a
    window where the path is absent.
 7. Start the VM's systemd unit. virtiofsd resolves the symlink and serves
-   the bench's data directory. The guest auto-mounts it at `/bench` on boot.
+   the jig's data directory. The guest auto-mounts it at `/jig` on boot.
 8. Release the lock.
 
 If step 7 fails (VM fails to start), the symlink is removed and the error is
-reported. The bench remains active with no VM attached.
+reported. The jig remains active with no VM attached.
 
 ```
-bench detach <bench-name>
+jig detach <jig-name>
 ```
 
 Steps:
 1. Acquire the global attach/detach lock.
-2. Find the VM attached to this bench by scanning symlinks in
-   `/var/lib/bench-mounts/` for one that points at this bench's data
+2. Find the VM attached to this jig by scanning symlinks in
+   `/var/lib/jig-mounts/` for one that points at this jig's data
    directory. If none found, error.
 3. Stop the VM's systemd unit (`microvm@<vm-name>.service`).
-4. Remove the symlink at `/var/lib/bench-mounts/<vm-name>`.
-5. Release the lock. Bench remains in its current lifecycle state.
+4. Remove the symlink at `/var/lib/jig-mounts/<vm-name>`.
+5. Release the lock. Jig remains in its current lifecycle state.
 
-`bench detach` also accepts `--vm <vm-name>` to detach by VM name instead of
-bench name. This is useful when the user's intent is "free up this VM" rather
-than "disconnect this bench."
+`jig detach` also accepts `--vm <vm-name>` to detach by VM name instead of
+jig name. This is useful when the user's intent is "free up this VM" rather
+than "disconnect this jig."
 
 ### Stale attachments
 
 If a VM crashes or is stopped externally, the symlink remains but the VM is
-not running. `bench detach` handles this gracefully: it removes the symlink
-regardless of whether the VM is actually running. `bench status` detects
+not running. `jig detach` handles this gracefully: it removes the symlink
+regardless of whether the VM is actually running. `jig status` detects
 staleness by checking whether the symlinked VM's systemd unit is active.
 
 ## Reviewing and merging code
 
 ### Host-side inspection
 
-`bench status` prints the path to each writable repo in the bench. The user
+`jig status` prints the path to each writable repo in the jig. The user
 runs `jj diff`, `jj log`, or any other jj command directly against those
 paths on the host filesystem. Any jj-compatible diff tool can be used (e.g.,
 `jj diff --tool difftastic`, `jj diff --tool meld`). No wrapper commands are
@@ -457,15 +457,15 @@ times.
 ### Merging changes back to source
 
 ```
-bench merge <bench-name> [--repo <repo-name>] [--workspace <workspace-name>] \
+jig merge <jig-name> [--repo <repo-name>] [--workspace <workspace-name>] \
   [--branch <target-branch>] [--dry-run]
 ```
 
-This exports changes from a bench workspace back to the source repository on
-the host. It is the single mechanism for getting agent work out of a bench and
+This exports changes from a jig workspace back to the source repository on
+the host. It is the single mechanism for getting agent work out of a jig and
 into the upstream repo. The command operates entirely on the host.
 
-`--repo` and `--workspace` are optional when unambiguous. If the bench has
+`--repo` and `--workspace` are optional when unambiguous. If the jig has
 exactly one writable repo, it is used automatically. If that repo has exactly
 one workspace, it is used automatically. When multiple repos or workspaces
 exist, the flags are required and the command errors with a list of available
@@ -477,10 +477,10 @@ a ref for user inspection — the target branch is **not** auto-advanced and the
 workspace is **not** auto-deleted. This gives the user a chance to review the
 rebased result before advancing the branch themselves.
 
-**Design principle**: the source relationship lives only in bench metadata
-(`meta/<bench-name>.toml`), never in the bench copy's git config. The merge
+**Design principle**: the source relationship lives only in jig metadata
+(`meta/<jig-name>.toml`), never in the jig copy's git config. The merge
 command reads the source path from metadata and operates on the source repo
-directly, leaving the bench copy unmodified.
+directly, leaving the jig copy unmodified.
 
 **Visibility requirement**: The merge operates at the git level (temporary
 remote, fetch, rebase). In a colocated jj repo, jj automatically exports
@@ -491,19 +491,19 @@ that have not been exported to git (e.g., due to a non-colocated configuration),
 those changes will not be included in the merge.
 
 Steps:
-1. Read `meta/<bench-name>.toml` to find the source path for the specified
+1. Read `meta/<jig-name>.toml` to find the source path for the specified
    repo.
 2. Validate: the source repo exists at that path.
-3. In the source repo, add the bench copy as a temporary git remote with a
-   unique name (e.g., `bench-merge-<bench-name>-<pid>`, pointing at
-   `<bench-root>/data/<bench-name>/repos/writable/<repo-name>/`).
-4. Fetch the workspace's revisions from the bench copy into the source repo.
+3. In the source repo, add the jig copy as a temporary git remote with a
+   unique name (e.g., `jig-merge-<jig-name>-<pid>`, pointing at
+   `<jig-root>/data/<jig-name>/repos/writable/<repo-name>/`).
+4. Fetch the workspace's revisions from the jig copy into the source repo.
 5. Rebase the fetched revisions onto the tip of `<target-branch>`.
 6. Remove the temporary remote from the source repo.
 7. Print the resulting ref so the user can inspect before advancing the branch.
 
 If step 5 fails (e.g., conflicts during rebase), the command aborts, removes
-the temporary remote, and reports the conflict. The bench workspace is not
+the temporary remote, and reports the conflict. The jig workspace is not
 deleted, allowing the user to resolve the issue (either manually in the source
 repo or by sending the agent back to fix conflicts).
 
@@ -514,18 +514,18 @@ no refs are modified. This lets the user preview the merge before committing
 to it.
 
 **Freshness**: The command operates on whatever state `<target-branch>` is in
-at the time of merge. If the source repo's main has advanced since the bench
+at the time of merge. If the source repo's main has advanced since the jig
 was created, the rebase will incorporate those changes. If the workspace
 changes conflict with newer upstream work, the rebase fails and the user must
-resolve this — either by running `bench sync` to pull upstream changes into
-the bench copy and having the agent rebase, or by resolving manually in the
+resolve this — either by running `jig sync` to pull upstream changes into
+the jig copy and having the agent rebase, or by resolving manually in the
 source repo.
 
-**Multi-repo benches**: Merges are per-repo. A bench with multiple writable
-repos is merged one repo at a time, each with its own `bench merge` invocation.
-There is no atomic cross-repo merge — the bench tool does not attempt to
+**Multi-repo jigs**: Merges are per-repo. A jig with multiple writable
+repos is merged one repo at a time, each with its own `jig merge` invocation.
+There is no atomic cross-repo merge — the jig tool does not attempt to
 coordinate changes across repositories. The user controls ordering and is
-responsible for ensuring consistency. `bench status` shows which workspaces
+responsible for ensuring consistency. `jig status` shows which workspaces
 remain unmerged, making partially-merged state visible. When repos have
 dependencies (e.g., a library consumed by an application), merge the library
 first, verify it works in the source repo, then merge the consumer.
@@ -533,79 +533,79 @@ first, verify it works in the source repo, then merge the consumer.
 ### Syncing upstream changes
 
 ```
-bench sync <bench-name> [--repo <repo-name>] [--branch <branch>]
+jig sync <jig-name> [--repo <repo-name>] [--branch <branch>]
 ```
 
-This pulls recent changes from the source repo into the bench copy. It is the
-inverse of merge: where merge exports bench work to the source, sync imports
-source updates into the bench. This keeps a long-running bench fresh when
+This pulls recent changes from the source repo into the jig copy. It is the
+inverse of merge: where merge exports jig work to the source, sync imports
+source updates into the jig. This keeps a long-running jig fresh when
 upstream advances.
 
-`--repo` is optional when the bench has exactly one writable repo. When
+`--repo` is optional when the jig has exactly one writable repo. When
 multiple writable repos exist, the flag is required and the command errors
 with a list of available repos if omitted.
 
 Steps:
-1. Read `meta/<bench-name>.toml` to find the source path for the specified
+1. Read `meta/<jig-name>.toml` to find the source path for the specified
    repo.
 2. Validate: the source repo exists at that path. The repo must be writable
-   in the bench (syncing a read-only repo is an error — recreate the bench
+   in the jig (syncing a read-only repo is an error — recreate the jig
    instead).
-3. In the bench copy, add the source repo as a temporary git remote with a
-   unique name (e.g., `bench-sync-<pid>`, pointing at the source path).
-4. Fetch from the source repo into the bench copy.
-5. Update the tracked branch bookmark in the bench copy to match the source's
+3. In the jig copy, add the source repo as a temporary git remote with a
+   unique name (e.g., `jig-sync-<pid>`, pointing at the source path).
+4. Fetch from the source repo into the jig copy.
+5. Update the tracked branch bookmark in the jig copy to match the source's
    `<branch>` (default: `main`).
-6. Remove the temporary remote from the bench copy.
+6. Remove the temporary remote from the jig copy.
 
 Sync does **not** auto-rebase agent workspaces. It only makes upstream commits
-available in the bench copy's revision history. The agent (or user) can then
+available in the jig copy's revision history. The agent (or user) can then
 rebase workspace revisions onto the updated branch at their discretion.
 
-Safe to run while a VM is attached: the operation adds commits to the bench
+Safe to run while a VM is attached: the operation adds commits to the jig
 copy's backing repo. The agent sees the new commits on its next jj operation
 (e.g., `jj log`, `jj rebase`). No VM restart is needed.
 
-Like merge, sync is per-repo. A bench with multiple writable repos is synced
+Like merge, sync is per-repo. A jig with multiple writable repos is synced
 one repo at a time.
 
 ### Interactive review inside the VM
 
 For deeper review (browsing full files, navigating history), the user can
-attach to the VM directly and use jj/git tools interactively within the bench.
+attach to the VM directly and use jj/git tools interactively within the jig.
 This does not replace host-side merge as the mechanism for exporting changes.
 
-## Listing and monitoring benches
+## Listing and monitoring jigs
 
-Progress is measured by the state of jj repos in the bench, not by agent
-runtime status. The host can always inspect bench repos directly (they are
-ordinary directories on the host filesystem), and the bench tool provides
-commands that summarize this state across many benches.
+Progress is measured by the state of jj repos in the jig, not by agent
+runtime status. The host can always inspect jig repos directly (they are
+ordinary directories on the host filesystem), and the jig tool provides
+commands that summarize this state across many jigs.
 
 ```
-bench list [<filter>] [--state <state>] [--verbose]
+jig list [<filter>] [--state <state>] [--verbose]
 ```
 
-Shows all benches with their state, attached VM (if any), and description.
-VM attachment is determined by scanning symlinks in `/var/lib/bench-mounts/`
-and matching targets to bench data directories.
+Shows all jigs with their state, attached VM (if any), and description.
+VM attachment is determined by scanning symlinks in `/var/lib/jig-mounts/`
+and matching targets to jig data directories.
 An optional positional `<filter>` argument does substring matching across
-bench names and descriptions. With `--verbose`, includes per-repo summaries:
+jig names and descriptions. With `--verbose`, includes per-repo summaries:
 number of workspaces, number of revisions beyond the initial state, and number
-of changed files. This is the primary way to scan across many benches and
+of changed files. This is the primary way to scan across many jigs and
 identify which ones have meaningful progress.
 
 `--verbose` requires running `jj log` against each writable repo in each
-matching bench. These queries run in parallel to keep latency acceptable when
-many benches exist. Results are computed live (not cached), so `--verbose` is
-slower than a plain `bench list` and its cost scales with the number of
-matching benches.
+matching jig. These queries run in parallel to keep latency acceptable when
+many jigs exist. Results are computed live (not cached), so `--verbose` is
+slower than a plain `jig list` and its cost scales with the number of
+matching jigs.
 
 ```
-bench status <bench-name>
+jig status <jig-name>
 ```
 
-Shows detailed status for a single bench:
+Shows detailed status for a single jig:
 - Lifecycle state
 - Attached VM (if any)
 - Paths to each writable repo on the host (so the user can run `jj` directly)
@@ -614,59 +614,59 @@ Shows detailed status for a single bench:
 - Disk usage (repos, artifacts, ephemeral)
 
 All progress information is derived from running `jj log` and `jj diff`
-against the bench copy's repos on the host. No cooperation from the agent is
+against the jig copy's repos on the host. No cooperation from the agent is
 required — progress is observable as long as the agent commits to the jj repo.
 
 ## CLI command summary
 
 | Command                  | Description                                      |
 |--------------------------|--------------------------------------------------|
-| `bench create <name>`   | Create a new bench                               |
-| `bench fork <name> <new>` | Duplicate a bench (reflink copy)               |
-| `bench destroy <name>`  | Permanently delete a bench and all its data       |
-| `bench list [<filter>]` | List benches (optional substring filter)          |
-| `bench status <name>`   | Show detailed bench status and repo paths         |
-| `bench attach <b> <vm>` | Attach a VM to a bench (activates if shelved)     |
-| `bench detach <b>`      | Detach VM from a bench                           |
-| `bench shelve <name>`   | Shelve a bench (clears ephemeral/)                |
-| `bench merge <name>`    | Rebase workspace changes into source repo         |
-| `bench sync <name>`     | Pull upstream changes into bench repo copy        |
+| `jig create <name>`   | Create a new jig                               |
+| `jig fork <name> <new>` | Duplicate a jig (reflink copy)               |
+| `jig destroy <name>`  | Permanently delete a jig and all its data       |
+| `jig list [<filter>]` | List jigs (optional substring filter)          |
+| `jig status <name>`   | Show detailed jig status and repo paths         |
+| `jig attach <b> <vm>` | Attach a VM to a jig (activates if shelved)     |
+| `jig detach <b>`      | Detach VM from a jig                           |
+| `jig shelve <name>`   | Shelve a jig (clears ephemeral/)                |
+| `jig merge <name>`    | Rebase workspace changes into source repo         |
+| `jig sync <name>`     | Pull upstream changes into jig repo copy        |
 
 All commands that produce output support `--format json` for machine-readable
-output. This applies to `bench list`, `bench status`, `bench merge` (result
-ref), and `bench destroy` (warnings). The JSON schema mirrors the
+output. This applies to `jig list`, `jig status`, `jig merge` (result
+ref), and `jig destroy` (warnings). The JSON schema mirrors the
 human-readable output fields. This enables scripting, monitoring dashboards,
 and composition with other tools from day one.
 
 ## Implementation notes
 
-- **Shell completions**: Generated via `clap_complete`. `bench completions
+- **Shell completions**: Generated via `clap_complete`. `jig completions
   <shell>` outputs completion scripts for bash, zsh, and fish. Completions
-  cover subcommands, flags, and dynamic values (bench names, VM names, repo
+  cover subcommands, flags, and dynamic values (jig names, VM names, repo
   names) by querying the meta directory and mount symlinks at completion time.
 - **Language**: Rust, using `clap` for CLI argument parsing.
-- **Filesystem**: Bench root may be on btrfs. Use `cp --reflink=auto` for
+- **Filesystem**: Jig root may be on btrfs. Use `cp --reflink=auto` for
   repo copies to exploit copy-on-write where available.
 - **jj interaction**: Shell out to `jj` CLI rather than using it as a library.
   This keeps the tool simple and avoids version coupling.
 - **VM management**: VMs are NixOS microvm systemd units
-  (`microvm@<vm-name>.service`). The bench tool starts/stops these units via
+  (`microvm@<vm-name>.service`). The jig tool starts/stops these units via
   `systemctl`. virtiofsd is managed by the microvm module as part of the VM's
-  service dependencies. The bench tool does not invoke virtiofsd directly.
+  service dependencies. The jig tool does not invoke virtiofsd directly.
 - **Symlink indirection**: Each VM's virtiofs source is a fixed path
-  (`/var/lib/bench-mounts/<vm-name>`) declared in the immutable NixOS config.
-  The bench tool manages this path as a symlink. This avoids rebuilding NixOS
-  configuration on every bench swap.
+  (`/var/lib/jig-mounts/<vm-name>`) declared in the immutable NixOS config.
+  The jig tool manages this path as a symlink. This avoids rebuilding NixOS
+  configuration on every jig swap.
 - **Concurrency**: The CLI must handle concurrent access safely. Use
-  `flock` on `meta/<bench-name>.toml` to prevent races on single-bench
-  state transitions (e.g., two concurrent `bench shelve` calls on the same
-  bench). Use a separate global lock file (`<bench-root>/.lock`) for
-  attach/detach operations, which must enforce cross-bench invariants (a VM
-  may serve only one bench at a time). The global lock is held only for the
+  `flock` on `meta/<jig-name>.toml` to prevent races on single-jig
+  state transitions (e.g., two concurrent `jig shelve` calls on the same
+  jig). Use a separate global lock file (`<jig-root>/.lock`) for
+  attach/detach operations, which must enforce cross-jig invariants (a VM
+  may serve only one jig at a time). The global lock is held only for the
   duration of the attach/detach sequence. `flock` releases automatically on
   process death, so no stale lock cleanup is needed.
-- **Repo cache**: Bare git clones cached at `<bench-root>/.cache/repos/`,
-  keyed by a hash of the source URL. Cache entries are shared across benches
+- **Repo cache**: Bare git clones cached at `<jig-root>/.cache/repos/`,
+  keyed by a hash of the source URL. Cache entries are shared across jigs
   and not automatically deleted. To reclaim space, the user can manually
   remove entries from `.cache/repos/` — these are bare clones and will be
   re-fetched on next use.
@@ -675,14 +675,14 @@ and composition with other tools from day one.
   the problem when one exists. Examples:
 
   ```
-  Error: VM vm-3 is already attached to bench "auth-fix".
-  To detach it first, run: bench detach auth-fix
-  To use a different VM: bench attach my-feature <other-vm>
+  Error: VM vm-3 is already attached to jig "auth-fix".
+  To detach it first, run: jig detach auth-fix
+  To use a different VM: jig attach my-feature <other-vm>
   ```
 
   ```
-  Error: Multiple writable repos in bench "my-feature": api, frontend.
-  Specify which repo to merge: bench merge my-feature --repo api
+  Error: Multiple writable repos in jig "my-feature": api, frontend.
+  Specify which repo to merge: jig merge my-feature --repo api
   ```
 
   ```
@@ -690,24 +690,24 @@ and composition with other tools from day one.
   Use explicit names: --repo <source>:rw:utils-a --repo <source>:ro:utils-b
   ```
 
-- **Disk management**: There are no size limits or quotas. `bench status`
-  reports per-bench disk usage. Shelved benches persist until explicitly
-  destroyed with `bench destroy`. The user is responsible for deciding when
-  to destroy old benches.
+- **Disk management**: There are no size limits or quotas. `jig status`
+  reports per-jig disk usage. Shelved jigs persist until explicitly
+  destroyed with `jig destroy`. The user is responsible for deciding when
+  to destroy old jigs.
 
 ## Design alternative considered: three-tool split
 
-A proposal was evaluated to split the monolithic `bench` CLI into three
+A proposal was evaluated to split the monolithic `jig` CLI into three
 independent tools along data-flow boundaries:
 
-1. **bench** (lifecycle): create, fork, destroy, shelve, activate, merge, sync
-2. **bench-index** (content inspector): list, status — strictly read-only
+1. **jig** (lifecycle): create, fork, destroy, shelve, activate, merge, sync
+2. **jig-index** (content inspector): list, status — strictly read-only
 3. **vm-attach** (VM binding): bind, unbind — manages symlinks and systemd
 
 The motivation was to separate concerns with different failure modes, different
 operational cadences, and different dependencies. The tools would interact
 through a shared filesystem contract (the directory layout and metadata format)
-with explicit ownership rules: bench writes metadata, bench-index only reads,
+with explicit ownership rules: jig writes metadata, jig-index only reads,
 vm-attach owns symlinks.
 
 The full proposal and reviewer commentary are in `3-tools/`.
@@ -722,10 +722,10 @@ privilege separation but acknowledged the coordination costs. The core issues:
 command count goes from 10 to 11. The user must now learn three tool names
 instead of one, and common workflows require context-switching between
 binaries. The "merge and move on" workflow touches two binaries; checking
-progress requires a different binary than creating a bench. The conceptual
+progress requires a different binary than creating a jig. The conceptual
 overhead of the split itself is a new thing to learn.
 
-**bench-index does not earn its existence.** Two read-only commands (list,
+**jig-index does not earn its existence.** Two read-only commands (list,
 status) do not justify a separate binary. The four stated benefits (no lock
 contention, independent evolution, different deployment profile, safety through
 read-only guarantees) are all achievable through internal module discipline
@@ -735,18 +735,18 @@ are speculative future features. The "cannot write, cannot corrupt" property
 is a code organization concern, not a process boundary concern.
 
 **The split creates a new command to solve a problem it introduced.** In the
-monolith, `bench attach` implicitly activates a shelved bench — one command,
+monolith, `jig attach` implicitly activates a shelved jig — one command,
 one intent. With the split, vm-attach cannot write metadata, so the user must
-run `bench activate` then `vm-attach bind` — two commands across two binaries
-for the same intent. The alternative (vm-attach shells out to bench) would
+run `jig activate` then `vm-attach bind` — two commands across two binaries
+for the same intent. The alternative (vm-attach shells out to jig) would
 reintroduce the coupling the split was supposed to eliminate.
 
-**Cross-tool locking has a real race condition.** The per-bench lock (held by
-bench during lifecycle operations) and the global lock (held by vm-attach
-during bind/unbind) do not coordinate. This allows `bench shelve` and
+**Cross-tool locking has a real race condition.** The per-jig lock (held by
+jig during lifecycle operations) and the global lock (held by vm-attach
+during bind/unbind) do not coordinate. This allows `jig shelve` and
 `vm-attach bind` to interleave: vm-attach reads metadata showing
-`state = "active"` before bench writes `state = "shelved"`, resulting in a
-VM attached to a shelved bench — a state the design says should not exist.
+`state = "active"` before jig writes `state = "shelved"`, resulting in a
+VM attached to a shelved jig — a state the design says should not exist.
 The "lock scopes never overlap, making deadlocks impossible" property is
 precisely the problem: deadlocks are impossible but so is mutual exclusion
 across the two scopes. A monolith can acquire both locks in a defined order.
@@ -754,12 +754,12 @@ across the two scopes. A monolith can acquire both locks in a defined order.
 **Observability fragments across three binaries.** Structured logging (already
 an unresolved item from earlier reviews) becomes harder with three tools
 producing three separate log streams. Reconstructing "what happened to this
-bench between midnight and 6 AM" requires consulting multiple logs from
+jig between midnight and 6 AM" requires consulting multiple logs from
 multiple tools and correlating by timestamp.
 
 **Schema versioning becomes a compatibility matrix.** Three independently
-deployable tools reading the same metadata format means bench v1.2 with
-bench-index v1.1 and vm-attach v1.0 is a valid deployment. The `schema = 1`
+deployable tools reading the same metadata format means jig v1.2 with
+jig-index v1.1 and vm-attach v1.0 is a valid deployment. The `schema = 1`
 versioning in the TOML helps but does not cover the directory layout or
 symlink semantics, which are also part of the shared contract.
 
@@ -768,7 +768,7 @@ symlink semantics, which are also part of the shared contract.
 The architectural analysis in the three-tool proposal identified real
 boundaries in the system that are worth maintaining as internal structure:
 
-- **Ownership rules.** The ownership table (bench writes metadata, symlinks
+- **Ownership rules.** The ownership table (jig writes metadata, symlinks
   are the single source of truth for VM attachment, read-only operations do
   not acquire locks) is correct and should be enforced through module
   boundaries and code review within the single binary.
@@ -780,10 +780,10 @@ boundaries in the system that are worth maintaining as internal structure:
 
 - **Privilege separation as a future option.** If VM management requires
   elevated privileges (systemctl access, write access to
-  `/var/lib/bench-mounts/`), the vm module can be extracted into an internal
-  helper binary that the main bench tool invokes — similar to how git uses
+  `/var/lib/jig-mounts/`), the vm module can be extracted into an internal
+  helper binary that the main jig tool invokes — similar to how git uses
   internal binaries like `git-upload-pack` that users do not invoke directly.
-  The user-facing interface remains `bench attach` and `bench detach`.
+  The user-facing interface remains `jig attach` and `jig detach`.
 
 - **"What each module does NOT do" documentation.** Documenting negative
   space (what a component will not do) prevents scope creep within each
@@ -792,6 +792,6 @@ boundaries in the system that are worth maintaining as internal structure:
 - **Explicit activation over implicit.** While not splitting the binary,
   the discussion confirmed that making state transitions visible is valuable.
   The current design preserves implicit activation on attach (one command for
-  "give me a VM on this bench") because it is the better UX within a single
+  "give me a VM on this jig") because it is the better UX within a single
   tool, but the principle of visible state transitions informs error messages
   and logging.

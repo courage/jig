@@ -1,6 +1,6 @@
-# Review of the Three-Tool Bench Proposal
+# Review of the Three-Tool Jig Proposal
 
-I have read the proposal to split the monolithic bench CLI into three tools.
+I have read the proposal to split the monolithic jig CLI into three tools.
 Here is what I think.
 
 ## The instinct is right but the execution overshoots
@@ -17,9 +17,9 @@ said. I said the system manages a directory and a TOML file. I said cut
 fourteen commands to five. You cut to ten and then split those ten into
 three bins and added one more. That is not what I meant.
 
-## bench-index is not a tool
+## jig-index is not a tool
 
-bench-index has two commands: `list` and `status`. It reads TOML files and
+jig-index has two commands: `list` and `status`. It reads TOML files and
 runs `jj log`. That is not a tool. That is two shell functions.
 
 The justification says it must be separate because it is read-only and
@@ -38,28 +38,28 @@ true and also true of any well-written function that does not open files
 for writing. The process boundary is not doing the safety work here. The
 code is.
 
-`bench list` and `bench status` should be subcommands of `bench`. They were
+`jig list` and `jig status` should be subcommands of `jig`. They were
 before. They should be again.
 
 ## vm-attach earns its separation
 
 vm-attach is the one split I agree with. It manages symlinks and systemd
 units. It needs privileges the other operations do not need. It holds a
-global lock that has nothing to do with bench lifecycle locks. It does not
+global lock that has nothing to do with jig lifecycle locks. It does not
 need jj or git. It has genuinely different dependencies and a genuinely
 different failure domain.
 
 Two commands, both doing exactly the right thing. `bind` and `unbind` are
 good verbs. The tool name is descriptive. This is a clean separation.
 
-But I would call it `bench-vm`, not `vm-attach`. The bench prefix makes it
-discoverable. Tab-complete `bench-` and you see both tools. `vm-attach` on
-its own tells you nothing about the bench system unless you already know
-about the bench system.
+But I would call it `jig-vm`, not `vm-attach`. The jig prefix makes it
+discoverable. Tab-complete `jig-` and you see both tools. `vm-attach` on
+its own tells you nothing about the jig system unless you already know
+about the jig system.
 
-## bench still has too many commands
+## jig still has too many commands
 
-With bench-index folded back in, bench has nine commands: create, fork,
+With jig-index folded back in, jig has nine commands: create, fork,
 destroy, shelve, activate, merge, sync, list, status. I said five. You are
 at nine.
 
@@ -97,7 +97,7 @@ what a tool that manages directories and TOML files should look like.
 ## The shared filesystem contract is fine
 
 Three tools communicating through files and symlinks is the Unix way. The
-ownership table is clear. The convention that bench writes metadata and
+ownership table is clear. The convention that jig writes metadata and
 vm-attach writes symlinks, and neither writes what the other owns, is a
 good contract. This is the part of the design that actually follows the
 Unix philosophy.
@@ -109,19 +109,19 @@ is the contract.
 
 ## On the open questions
 
-**Single binary vs. three.** Two binaries. `bench` for everything about
-benches. `bench-vm` for VM binding. The busybox approach (one binary,
+**Single binary vs. three.** Two binaries. `jig` for everything about
+jigs. `jig-vm` for VM binding. The busybox approach (one binary,
 dispatch on argv[0]) is fine if you want a single install artifact, but
-do not introduce `bench lifecycle create` and `bench index list` as
+do not introduce `jig lifecycle create` and `jig index list` as
 subcommand namespaces. That is the monolith with extra words.
 
-**Naming.** `bench` and `bench-vm`. Not `bench-index` (which should not
-exist). Not `vm-attach` (which hides the bench relationship).
+**Naming.** `jig` and `jig-vm`. Not `jig-index` (which should not
+exist). Not `vm-attach` (which hides the jig relationship).
 
-**bench activate UX.** Drop both shelve and activate. The question
+**jig activate UX.** Drop both shelve and activate. The question
 dissolves.
 
-**Future bench-index capabilities.** When you need a daemon, build a
+**Future jig-index capabilities.** When you need a daemon, build a
 daemon. Do not pre-split your tool into a shape that accommodates a
 daemon you have not built. You will design the daemon wrong anyway
 because you do not yet know its requirements.
@@ -129,18 +129,18 @@ because you do not yet know its requirements.
 ## Summary
 
 The proposal correctly identifies that VM binding is a separate concern.
-That split is earned. The bench-index split is not earned -- it is two
+That split is earned. The jig-index split is not earned -- it is two
 read-only commands that do not justify a separate binary, a separate
-install, and a separate name to remember. Fold them back into bench.
+install, and a separate name to remember. Fold them back into jig.
 
-The bench tool itself still carries complexity it should not. Shelve and
+The jig tool itself still carries complexity it should not. Shelve and
 activate are a state machine for deleting a directory. Merge is a
 multi-step git workflow that should be a documented recipe. The total
 command count went up, not down.
 
-Two tools: `bench` and `bench-vm`. The bench tool gets create, destroy,
+Two tools: `jig` and `jig-vm`. The jig tool gets create, destroy,
 fork, list, status, sync, and -- if you insist -- merge. Seven commands.
-bench-vm gets bind and unbind. Two commands. Nine total instead of eleven.
+jig-vm gets bind and unbind. Two commands. Nine total instead of eleven.
 No lifecycle states. No separate indexer.
 
 The filesystem contract is sound. The ownership rules are clear. The

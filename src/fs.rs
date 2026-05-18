@@ -1,4 +1,4 @@
-use crate::error::BenchError;
+use crate::error::JigError;
 use std::path::{Path, PathBuf};
 
 /// Result of a reflink copy attempt.
@@ -9,7 +9,7 @@ pub enum CopyResult {
 
 /// Atomically write a file: write to a temp file in the same directory,
 /// fsync, then rename over the target. Guarantees all-or-nothing semantics.
-pub fn atomic_write_file(path: &Path, contents: &[u8]) -> Result<(), BenchError> {
+pub fn atomic_write_file(path: &Path, contents: &[u8]) -> Result<(), JigError> {
     use std::io::Write;
 
     let dir = path.parent().unwrap_or(Path::new("."));
@@ -23,20 +23,20 @@ pub fn atomic_write_file(path: &Path, contents: &[u8]) -> Result<(), BenchError>
     // Remove stale temp if exists
     let _ = std::fs::remove_file(&temp_path);
 
-    let mut file = std::fs::File::create(&temp_path).map_err(|e| BenchError::Io {
+    let mut file = std::fs::File::create(&temp_path).map_err(|e| JigError::Io {
         context: format!("creating temp file {}", temp_path.display()),
         source: e,
     })?;
     file.write_all(contents).map_err(|e| {
         let _ = std::fs::remove_file(&temp_path);
-        BenchError::Io {
+        JigError::Io {
             context: format!("writing temp file {}", temp_path.display()),
             source: e,
         }
     })?;
     file.sync_all().map_err(|e| {
         let _ = std::fs::remove_file(&temp_path);
-        BenchError::Io {
+        JigError::Io {
             context: format!("syncing temp file {}", temp_path.display()),
             source: e,
         }
@@ -45,7 +45,7 @@ pub fn atomic_write_file(path: &Path, contents: &[u8]) -> Result<(), BenchError>
 
     std::fs::rename(&temp_path, path).map_err(|e| {
         let _ = std::fs::remove_file(&temp_path);
-        BenchError::Io {
+        JigError::Io {
             context: format!("renaming {} to {}", temp_path.display(), path.display()),
             source: e,
         }
@@ -55,7 +55,7 @@ pub fn atomic_write_file(path: &Path, contents: &[u8]) -> Result<(), BenchError>
 
 /// Atomic symlink replacement: create symlink at temp path, rename over target.
 /// This avoids a window where the target path is absent.
-pub fn atomic_symlink(target: &Path, link_path: &Path) -> Result<(), BenchError> {
+pub fn atomic_symlink(target: &Path, link_path: &Path) -> Result<(), JigError> {
     let dir = link_path.parent().unwrap_or(Path::new("."));
     let filename = link_path
         .file_name()
@@ -65,7 +65,7 @@ pub fn atomic_symlink(target: &Path, link_path: &Path) -> Result<(), BenchError>
     let temp = dir.join(&temp_name);
     // Remove stale temp if exists
     let _ = std::fs::remove_file(&temp);
-    std::os::unix::fs::symlink(target, &temp).map_err(|e| BenchError::Io {
+    std::os::unix::fs::symlink(target, &temp).map_err(|e| JigError::Io {
         context: format!(
             "creating symlink {} -> {}",
             temp.display(),
@@ -73,7 +73,7 @@ pub fn atomic_symlink(target: &Path, link_path: &Path) -> Result<(), BenchError>
         ),
         source: e,
     })?;
-    std::fs::rename(&temp, link_path).map_err(|e| BenchError::Io {
+    std::fs::rename(&temp, link_path).map_err(|e| JigError::Io {
         context: format!("renaming symlink to {}", link_path.display()),
         source: e,
     })?;
@@ -82,14 +82,14 @@ pub fn atomic_symlink(target: &Path, link_path: &Path) -> Result<(), BenchError>
 
 /// Reflink copy with detection. Runs cp --reflink=auto.
 /// Returns whether reflink was actually used (for warning on fallback).
-pub fn reflink_copy(src: &Path, dst: &Path) -> Result<CopyResult, BenchError> {
+pub fn reflink_copy(src: &Path, dst: &Path) -> Result<CopyResult, JigError> {
     // First try --reflink=always to detect support
     let reflink_result = std::process::Command::new("cp")
         .args(["--reflink=always", "-a"])
         .arg(src)
         .arg(dst)
         .output()
-        .map_err(|e| BenchError::Io {
+        .map_err(|e| JigError::Io {
             context: format!("running cp for {}", src.display()),
             source: e,
         })?;
@@ -107,7 +107,7 @@ pub fn reflink_copy(src: &Path, dst: &Path) -> Result<CopyResult, BenchError> {
         .arg(src)
         .arg(dst)
         .output()
-        .map_err(|e| BenchError::Io {
+        .map_err(|e| JigError::Io {
             context: format!("running cp for {}", src.display()),
             source: e,
         })?;
@@ -123,7 +123,7 @@ pub fn reflink_copy(src: &Path, dst: &Path) -> Result<CopyResult, BenchError> {
     }
 
     let stderr = String::from_utf8_lossy(&auto_result.stderr);
-    Err(BenchError::CopyFailed {
+    Err(JigError::CopyFailed {
         context: format!("{} to {}", src.display(), dst.display()),
         detail: stderr.trim().to_string(),
     })
@@ -156,27 +156,27 @@ impl Drop for RollbackGuard {
 }
 
 /// Remove all contents of a directory but keep the directory itself.
-pub fn clear_directory(dir: &Path) -> Result<(), BenchError> {
+pub fn clear_directory(dir: &Path) -> Result<(), JigError> {
     if !dir.exists() {
         return Ok(());
     }
-    let entries = std::fs::read_dir(dir).map_err(|e| BenchError::Io {
+    let entries = std::fs::read_dir(dir).map_err(|e| JigError::Io {
         context: format!("reading directory {}", dir.display()),
         source: e,
     })?;
     for entry in entries {
-        let entry = entry.map_err(|e| BenchError::Io {
+        let entry = entry.map_err(|e| JigError::Io {
             context: format!("reading entry in {}", dir.display()),
             source: e,
         })?;
         let path = entry.path();
         if path.is_dir() {
-            std::fs::remove_dir_all(&path).map_err(|e| BenchError::Io {
+            std::fs::remove_dir_all(&path).map_err(|e| JigError::Io {
                 context: format!("removing {}", path.display()),
                 source: e,
             })?;
         } else {
-            std::fs::remove_file(&path).map_err(|e| BenchError::Io {
+            std::fs::remove_file(&path).map_err(|e| JigError::Io {
                 context: format!("removing {}", path.display()),
                 source: e,
             })?;
@@ -195,17 +195,17 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("test.toml");
 
-        atomic_write_file(&path, b"[bench]\nname = \"foo\"\n").unwrap();
+        atomic_write_file(&path, b"[jig]\nname = \"foo\"\n").unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "[bench]\nname = \"foo\"\n"
+            "[jig]\nname = \"foo\"\n"
         );
 
         // Overwrite atomically
-        atomic_write_file(&path, b"[bench]\nname = \"bar\"\n").unwrap();
+        atomic_write_file(&path, b"[jig]\nname = \"bar\"\n").unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "[bench]\nname = \"bar\"\n"
+            "[jig]\nname = \"bar\"\n"
         );
 
         // No stale temp files should remain

@@ -32,9 +32,9 @@ commands that constitute a merge. Possible operations: `jj squash`, `jj
 rebase`, or creating a new revision. The choice affects how history looks
 after merge.
 
-## 3. `bench init` is underspecified
+## 3. `jig init` is underspecified
 
-The spec mentions `bench init <name>` as an alternative to `bench create`, for
+The spec mentions `jig init <name>` as an alternative to `jig create`, for
 cases where you write the config and prompt by hand. But:
 
 - It still references "config.toml" in the prose; this is now
@@ -43,34 +43,34 @@ cases where you write the config and prompt by hand. But:
 - What happens if the data directory has repos that don't match the metadata?
 - What happens if the metadata file already exists?
 
-Either specify `bench init` fully or remove it. If it's meant to be an
+Either specify `jig init` fully or remove it. If it's meant to be an
 escape hatch for advanced use, say so and define minimum validation.
 
 ## 4. Multi-repo agent coordination is unaddressed
 
-A bench can have multiple writable repos. The workspace naming convention
+A jig can have multiple writable repos. The workspace naming convention
 (`<repo-name>-<agent-id>`) implies one workspace per repo per agent. But the
-prompt is per-bench, not per-repo.
+prompt is per-jig, not per-repo.
 
 If an agent's task spans a library and its consumer (two writable repos), it
 needs two workspaces and must coordinate changes across them. The spec doesn't
 say how this works. Is the agent responsible for managing its own set of
-workspaces? Does `bench merge` handle cross-repo changes atomically?
+workspaces? Does `jig merge` handle cross-repo changes atomically?
 
-## 5. No recovery from partial `bench create` failures
+## 5. No recovery from partial `jig create` failures
 
-`bench create` performs 5 steps. If step 2 fails after cloning some repos
+`jig create` performs 5 steps. If step 2 fails after cloning some repos
 (e.g., a remote URL is unreachable), the data directory exists in a half-built
 state and no metadata file has been written (step 5 hasn't run yet).
 
 The spec should define:
 - Whether creation is atomic (all-or-nothing with rollback on failure).
 - Or whether partial state is acceptable, and if so, how it's detected and
-  cleaned up (e.g., `bench init` can complete a partial creation).
+  cleaned up (e.g., `jig init` can complete a partial creation).
 
-## 6. `bench destroy` with a VM attached is unspecified
+## 6. `jig destroy` with a VM attached is unspecified
 
-What happens if you run `bench destroy <name>` and the bench has a VM
+What happens if you run `jig destroy <name>` and the jig has a VM
 attached? Options: error (require detach first), force-detach then destroy, or
 require a `--force` flag. The spec should pick one.
 
@@ -81,9 +81,9 @@ workflow state. There is no way for an agent to signal that its task is
 complete, and no way for the host to distinguish between "agent is still
 working," "agent finished successfully," and "agent is stalled/failed."
 
-`bench watch` polls the filesystem, which is a heuristic. Consider whether the
+`jig watch` polls the filesystem, which is a heuristic. Consider whether the
 spec needs:
-- A completion signal from agent to host (e.g., a sentinel file in the bench
+- A completion signal from agent to host (e.g., a sentinel file in the jig
   data directory).
 - A `status` or `outcome` field in metadata (e.g., "running", "completed",
   "failed").
@@ -94,7 +94,7 @@ spec needs:
 
 The prompt lives in the data directory, which is mounted read-write. An agent
 can modify or delete the original prompt. The follow-up prompt pattern
-(`prompt-followup-<n>.md`) suggests agents should write to the bench, but the
+(`prompt-followup-<n>.md`) suggests agents should write to the jig, but the
 primary prompt -- the human's original task description -- should probably not
 be modifiable by the agent.
 
@@ -102,19 +102,19 @@ Options:
 - Accept this as a non-issue (it's a copy, the original is elsewhere).
 - Make `prompt.md` read-only via file permissions (best-effort, VM root can
   override).
-- Move the original prompt to `meta/` and have `bench create` place a copy in
+- Move the original prompt to `meta/` and have `jig create` place a copy in
   data. The copy is the "working" prompt the agent can annotate.
 
 ## 9. Disk space has no management story
 
-With hundreds of benches, each containing reflink-copied repos and artifacts,
+With hundreds of jigs, each containing reflink-copied repos and artifacts,
 disk usage could grow significantly. The repo cache is "never automatically
-deleted." Archived benches retain repos and workspaces indefinitely.
+deleted." Archived jigs retain repos and workspaces indefinitely.
 
 The spec should address:
-- Whether `bench list` or `bench status` should warn about aggregate disk
+- Whether `jig list` or `jig status` should warn about aggregate disk
   usage.
-- Whether there's a `bench gc` or similar command for cache cleanup.
+- Whether there's a `jig gc` or similar command for cache cleanup.
 - Whether there are any size limits or quotas.
 - Or whether this is explicitly deferred and the user is expected to manage
   disk usage manually (in which case, say so).
@@ -124,15 +124,15 @@ The spec should address:
 The spec describes the host-side tooling thoroughly but says nothing about what
 happens inside the VM. Questions an implementer will face:
 
-- How does an agent discover the prompt? Convention (`/bench/prompt.md`) is
+- How does an agent discover the prompt? Convention (`/jig/prompt.md`) is
   implied but never stated as a contract.
 - How does an agent know which workspace to use? Who creates it -- the agent,
-  or the bench tool?
+  or the jig tool?
 - Is there a bootstrap script or entrypoint that runs on VM boot?
 - How does the agent know which repos it should work on?
 
 Without this, every agent implementation will invent its own bootstrap
-convention, making the bench abstraction leaky. Even if the in-VM experience
+convention, making the jig abstraction leaky. Even if the in-VM experience
 is out of scope for this tool, the spec should define the contract: what
 files/paths agents can rely on and what conventions they must follow.
 
@@ -148,27 +148,27 @@ All ten issues above have been addressed:
    detected at creation time with an error suggesting the explicit name syntax.
 
 2. **jj workspace mechanics** -- Resolved. The spec states agents use
-   `jj workspace add` under `/bench/workspaces/<workspace-name>/`. The merge
+   `jj workspace add` under `/jig/workspaces/<workspace-name>/`. The merge
    workflow was rewritten to operate at the git level (temporary remote, fetch,
    rebase onto target branch) rather than using jj squash.
 
-3. **`bench init` underspecified** -- Resolved by removal. The command no
-   longer exists. `bench create` is the only way to create a bench.
+3. **`jig init` underspecified** -- Resolved by removal. The command no
+   longer exists. `jig create` is the only way to create a jig.
 
 4. **Multi-repo agent coordination** -- Resolved. The spec explicitly states
    merges are per-repo, agents manage their own workspaces, and there is no
    atomic cross-repo merge. The "Agent responsibilities" section defines the
    contract.
 
-5. **No recovery from partial `bench create` failures** -- Resolved. Creation
+5. **No recovery from partial `jig create` failures** -- Resolved. Creation
    is explicitly atomic: if any step fails, the partially-created data
    directory is deleted. The repo cache is unaffected by rollback.
 
-6. **`bench destroy` with a VM attached** -- Resolved. It is an error; the
+6. **`jig destroy` with a VM attached** -- Resolved. It is an error; the
    user must detach first.
 
 7. **No concept of "done"** -- Resolved. Explicitly declared out of scope.
-   The bench tool measures progress (via jj revision history) but not outcome.
+   The jig tool measures progress (via jj revision history) but not outcome.
    Agent status tracking is the responsibility of a higher-level orchestration
    layer.
 
@@ -177,9 +177,9 @@ All ten issues above have been addressed:
    modification is harmless since the original remains elsewhere.
 
 9. **Disk space management** -- Resolved. Explicitly deferred: no limits or
-   quotas, `bench status` reports disk usage, user manages cleanup via `bench
-   destroy`. The `bench gc` command was removed entirely.
+   quotas, `jig status` reports disk usage, user manages cleanup via `jig
+   destroy`. The `jig gc` command was removed entirely.
 
 10. **No description of in-VM agent experience** -- Resolved. The "Agent
     contract" section defines stable paths, agent responsibilities, what agents
-    must not assume, and what is out of scope for the bench tool.
+    must not assume, and what is out of scope for the jig tool.

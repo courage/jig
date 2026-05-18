@@ -1,7 +1,7 @@
 use crate::cli::OutputFormat;
 use crate::commands::CommandOutput;
 use crate::config::Config;
-use crate::error::BenchError;
+use crate::error::JigError;
 use std::collections::HashSet;
 
 struct DoctorOutput {
@@ -42,7 +42,7 @@ impl CommandOutput for DoctorOutput {
     }
 }
 
-pub fn run(config: &Config, fix: bool, format: &OutputFormat) -> Result<(), BenchError> {
+pub fn run(config: &Config, fix: bool, format: &OutputFormat) -> Result<(), JigError> {
     let mut issues = Vec::new();
     let mut fixed = Vec::new();
 
@@ -60,7 +60,7 @@ pub fn run(config: &Config, fix: bool, format: &OutputFormat) -> Result<(), Benc
                         // Validate meta file parses correctly
                         match std::fs::read_to_string(&path) {
                             Ok(content) => {
-                                if let Err(e) = toml::from_str::<crate::types::BenchMeta>(&content)
+                                if let Err(e) = toml::from_str::<crate::types::JigMeta>(&content)
                                 {
                                     issues.push(format!(
                                         "Corrupt metadata: meta/{}.toml — {}",
@@ -177,14 +177,14 @@ pub fn run(config: &Config, fix: bool, format: &OutputFormat) -> Result<(), Benc
                                     ));
                                 }
                             } else {
-                                // Check if target is a known bench data dir
-                                let bench_name = target
+                                // Check if target is a known jig data dir
+                                let jig_name = target
                                     .file_name()
                                     .and_then(|n| n.to_str())
                                     .unwrap_or("");
-                                if !data_names.contains(bench_name) {
+                                if !data_names.contains(jig_name) {
                                     issues.push(format!(
-                                        "Symlink {vm_name} points to non-bench directory: {}",
+                                        "Symlink {vm_name} points to non-jig directory: {}",
                                         target.display()
                                     ));
                                 }
@@ -265,19 +265,19 @@ mod tests {
     use super::*;
     use crate::cli::OutputFormat;
     use crate::commands::helpers;
-    use crate::types::{BenchInfo, BenchMeta, BenchPaths, BenchState, RepoSpec, CURRENT_SCHEMA};
+    use crate::types::{JigInfo, JigMeta, JigPaths, JigState, RepoSpec, CURRENT_SCHEMA};
     use chrono::Utc;
     use tempfile::TempDir;
 
-    fn setup_bench(root: &std::path::Path, name: &str) {
-        let paths = BenchPaths::new(root, name);
+    fn setup_jig(root: &std::path::Path, name: &str) {
+        let paths = JigPaths::new(root, name);
         paths.create_dirs().unwrap();
-        let meta = BenchMeta {
+        let meta = JigMeta {
             schema: CURRENT_SCHEMA,
-            bench: BenchInfo {
+            jig: JigInfo {
                 name: name.to_string(),
                 description: None,
-                state: BenchState::Active,
+                state: JigState::Active,
                 created: Utc::now(),
                 last_active: Some(Utc::now()),
                 last_merged: None,
@@ -304,7 +304,7 @@ mod tests {
             mount_dir: mount.clone(),
         };
 
-        setup_bench(&root, "healthy");
+        setup_jig(&root, "healthy");
 
         // Doctor should report no issues
         run(&config, false, &OutputFormat::Human).unwrap();
@@ -339,12 +339,12 @@ mod tests {
         std::fs::create_dir_all(root.join("data")).unwrap();
 
         // Write valid meta without corresponding data dir
-        let meta = BenchMeta {
+        let meta = JigMeta {
             schema: CURRENT_SCHEMA,
-            bench: BenchInfo {
+            jig: JigInfo {
                 name: "ghost".to_string(),
                 description: None,
-                state: BenchState::Active,
+                state: JigState::Active,
                 created: Utc::now(),
                 last_active: None,
                 last_merged: None,
@@ -401,7 +401,7 @@ mod tests {
         // Write a stale intent with a dead PID
         let intent = crate::intent::IntentLog {
             operation: crate::intent::Operation::Create {
-                bench: "crashed".to_string(),
+                jig: "crashed".to_string(),
             },
             started: Utc::now(),
             pid: 999999999,

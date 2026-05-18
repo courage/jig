@@ -2,14 +2,14 @@ use crate::cli::OutputFormat;
 use crate::commands::helpers;
 use crate::commands::CommandOutput;
 use crate::config::Config;
-use crate::error::BenchError;
+use crate::error::JigError;
 use crate::lock::{self, FileLock};
-use crate::types::BenchPaths;
+use crate::types::JigPaths;
 use chrono::Utc;
 use std::path::PathBuf;
 
 struct MergeOutput {
-    bench: String,
+    jig: String,
     repo: String,
     dry_run: bool,
     summary: String,
@@ -18,16 +18,16 @@ struct MergeOutput {
 impl CommandOutput for MergeOutput {
     fn print_human(&self) {
         if self.dry_run {
-            println!("Dry run — merge from bench \"{}\" repo \"{}\":", self.bench, self.repo);
+            println!("Dry run — merge from jig \"{}\" repo \"{}\":", self.jig, self.repo);
         } else {
-            println!("Merged from bench \"{}\" repo \"{}\":", self.bench, self.repo);
+            println!("Merged from jig \"{}\" repo \"{}\":", self.jig, self.repo);
         }
         println!("{}", self.summary);
     }
 
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
-            "bench": self.bench,
+            "jig": self.jig,
             "repo": self.repo,
             "dry_run": self.dry_run,
             "summary": self.summary,
@@ -43,7 +43,7 @@ pub fn run(
     branch: &str,
     dry_run: bool,
     format: &OutputFormat,
-) -> Result<(), BenchError> {
+) -> Result<(), JigError> {
     // 1. Read meta
     let mut meta = helpers::read_meta(&config.root, name)?;
 
@@ -53,25 +53,25 @@ pub fn run(
     // 3. Validate source path exists
     let source_path = PathBuf::from(&repo.source);
     if !source_path.exists() {
-        return Err(BenchError::Command {
-            context: format!("merge from bench \"{}\"", name),
+        return Err(JigError::Command {
+            context: format!("merge from jig \"{}\"", name),
             detail: format!("Source repo no longer exists at: {}", repo.source),
         });
     }
 
-    // 4. Acquire read lock on bench
-    let bench_lock_path = lock::bench_lock_path(&config.root, name);
-    std::fs::create_dir_all(bench_lock_path.parent().unwrap()).map_err(|e| BenchError::Io {
+    // 4. Acquire read lock on jig
+    let jig_lock_path = lock::jig_lock_path(&config.root, name);
+    std::fs::create_dir_all(jig_lock_path.parent().unwrap()).map_err(|e| JigError::Io {
         context: "creating meta directory".to_string(),
         source: e,
     })?;
-    let _bench_lock = FileLock::try_acquire_shared(&bench_lock_path)?;
+    let _jig_lock = FileLock::try_acquire_shared(&jig_lock_path)?;
 
     // 5. Acquire lock on source repo
     let source_lock_path = lock::source_repo_lock_path(&source_path);
     // Create .git dir if needed (source should have one)
     if let Some(parent) = source_lock_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| BenchError::Io {
+        std::fs::create_dir_all(parent).map_err(|e| JigError::Io {
             context: "creating source repo lock directory".to_string(),
             source: e,
         })?;
@@ -79,14 +79,14 @@ pub fn run(
     let _source_lock = FileLock::try_acquire(&source_lock_path)?;
 
     // 6. Set up temp remote in source repo
-    let paths = BenchPaths::new(&config.root, name);
-    let bench_repo_path = paths.repos_writable.join(&repo.name);
-    let temp_remote = format!("bench-merge-{}-{}", name, std::process::id());
+    let paths = JigPaths::new(&config.root, name);
+    let jig_repo_path = paths.repos_writable.join(&repo.name);
+    let temp_remote = format!("jig-merge-{}-{}", name, std::process::id());
 
     crate::exec::git::add_remote(
         &source_path,
         &temp_remote,
-        &bench_repo_path.to_string_lossy(),
+        &jig_repo_path.to_string_lossy(),
     )?;
 
     // Ensure we clean up the remote even on error
@@ -106,19 +106,19 @@ pub fn run(
 
     // Update metadata
     if !dry_run {
-        meta.bench.last_merged = Some(Utc::now());
+        meta.jig.last_merged = Some(Utc::now());
         helpers::write_meta(&config.root, name, &meta)?;
     }
 
     tracing::info!(
-        bench = name,
+        jig = name,
         repo = %repo.name,
         dry_run,
         "merge completed"
     );
 
     let output = MergeOutput {
-        bench: name.to_string(),
+        jig: name.to_string(),
         repo: repo.name.clone(),
         dry_run,
         summary,
@@ -132,8 +132,8 @@ fn do_merge(
     temp_remote: &str,
     branch: &str,
     dry_run: bool,
-) -> Result<String, BenchError> {
-    // Fetch from bench copy into source repo
+) -> Result<String, JigError> {
+    // Fetch from jig copy into source repo
     crate::exec::git::fetch_remote(source_path, temp_remote)?;
 
     if dry_run {
@@ -177,7 +177,7 @@ fn do_merge(
             // Abort the rebase
             let _ = crate::exec::run_unchecked("git", &["rebase", "--abort"], Some(source_path));
             let stderr = String::from_utf8_lossy(&result.stderr);
-            Err(BenchError::Command {
+            Err(JigError::Command {
                 context: "merge rebase".to_string(),
                 detail: format!(
                     "Rebase failed (conflicts?). Aborted.\n{}",

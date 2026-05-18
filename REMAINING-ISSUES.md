@@ -6,7 +6,7 @@ Open issues from review feedback not yet addressed in DESIGN.md, in priority ord
 
 ### 1. Crash recovery during attach/detach sequence
 
-If the bench tool is killed between steps (e.g., symlink updated but VM not
+If the jig tool is killed between steps (e.g., symlink updated but VM not
 started, or VM stopped but symlink not removed), the system is left in an
 inconsistent state that no current mechanism detects or repairs. The spec
 handles "VM fails to start" but not "tool crashes mid-sequence."
@@ -19,7 +19,7 @@ Sources: Dan Luu, Jessie Frazelle
 
 ### 2. Source repo locking during merge
 
-Two concurrent `bench merge` calls targeting the same source repo will both
+Two concurrent `jig merge` calls targeting the same source repo will both
 create temporary remotes (name collision solved via PID) but could race on the
 rebase step -- both trying to rebase onto the same branch simultaneously. The
 spec has no locking on the source repo side.
@@ -51,17 +51,17 @@ Sources: Bryan Cantrill, Jessie Frazelle
 ### 5. virtiofsd crash detection
 
 If virtiofsd dies while the VM is running, the guest sees I/O errors on
-`/bench`. The VM's systemd unit may still show `active`. `bench status` has no
+`/jig`. The VM's systemd unit may still show `active`. `jig status` has no
 way to detect this. The spec should say whether the virtiofsd service unit is
 checked alongside the VM unit.
 
 Sources: Bryan Cantrill, Jessie Frazelle
 
-### 6. Consistency checking (`bench doctor`)
+### 6. Consistency checking (`jig doctor`)
 
 No mechanism to detect: orphaned data directories (data dir with no
 corresponding TOML), orphaned metadata (TOML with no data dir), stale symlinks
-pointing at destroyed benches, corrupt/truncated TOML files. The meta/data
+pointing at destroyed jigs, corrupt/truncated TOML files. The meta/data
 split can get out of sync but there is no repair tool.
 
 Source: Bryan Cantrill
@@ -71,9 +71,9 @@ Source: Bryan Cantrill
 ### 7. Structured logging / audit trail
 
 No logging of state-mutating operations. No way to answer "who attached vm-3
-at 2am?" or "when did this bench last have a VM?" Every state transition
+at 2am?" or "when did this jig last have a VM?" Every state transition
 (attach, detach, shelve, merge, destroy) should be logged with timestamp and
-outcome. No `BENCH_LOG` env var or equivalent.
+outcome. No `JIG_LOG` env var or equivalent.
 
 Sources: Bryan Cantrill, Mitchell Hashimoto, Jessie Frazelle
 
@@ -97,7 +97,7 @@ Source: Jessie Frazelle
 
 ### 10. Signal handling in CLI
 
-If the user hits Ctrl-C during `bench attach` (between symlink update and VM
+If the user hits Ctrl-C during `jig attach` (between symlink update and VM
 start), the tool leaves partial state. No mention of signal trapping or
 cleanup handlers.
 
@@ -108,7 +108,7 @@ Source: Jessie Frazelle
 ### 11. Reflink fallback is silent
 
 `cp --reflink=auto` silently falls back to a full copy on non-btrfs. No
-diagnostic output, no warning about the performance/space cliff. Also, `bench
+diagnostic output, no warning about the performance/space cliff. Also, `jig
 status` disk usage reporting doesn't distinguish apparent vs. actual size on
 btrfs (misleading with reflinks).
 

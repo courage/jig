@@ -2,9 +2,9 @@ use crate::cli::OutputFormat;
 use crate::commands::helpers;
 use crate::commands::CommandOutput;
 use crate::config::Config;
-use crate::error::BenchError;
+use crate::error::JigError;
 use crate::lock::{self, FileLock};
-use crate::types::BenchPaths;
+use crate::types::JigPaths;
 use chrono::Utc;
 
 struct DestroyOutput {
@@ -13,12 +13,12 @@ struct DestroyOutput {
 
 impl CommandOutput for DestroyOutput {
     fn print_human(&self) {
-        println!("Destroyed bench \"{}\"", self.name);
+        println!("Destroyed jig \"{}\"", self.name);
     }
 
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
-            "bench": self.name,
+            "jig": self.name,
             "destroyed": true,
         })
     }
@@ -29,17 +29,17 @@ pub fn run(
     name: &str,
     force: bool,
     format: &OutputFormat,
-) -> Result<(), BenchError> {
+) -> Result<(), JigError> {
     // 1. Acquire exclusive lock first (avoid TOCTOU: read-then-lock race)
-    let lock_path = lock::bench_lock_path(&config.root, name);
+    let lock_path = lock::jig_lock_path(&config.root, name);
     let _lock = FileLock::try_acquire(&lock_path)?;
 
-    // 2. Validate bench exists (under lock)
+    // 2. Validate jig exists (under lock)
     let _meta = helpers::read_meta(&config.root, name)?;
 
     // 3. Check no VM attached
-    if let Some(vm) = helpers::find_vm_for_bench(config, name)? {
-        return Err(BenchError::VmAttached {
+    if let Some(vm) = helpers::find_vm_for_jig(config, name)? {
+        return Err(JigError::VmAttached {
             name: name.to_string(),
             vm,
         });
@@ -47,10 +47,10 @@ pub fn run(
 
     // 4. Check for unmerged workspaces (unless --force)
     if !force {
-        let paths = BenchPaths::new(&config.root, name);
+        let paths = JigPaths::new(&config.root, name);
         if paths.workspaces.exists() {
             let entries: Vec<_> = std::fs::read_dir(&paths.workspaces)
-                .map_err(|e| BenchError::Io {
+                .map_err(|e| JigError::Io {
                     context: "reading workspaces directory".to_string(),
                     source: e,
                 })?
@@ -60,7 +60,7 @@ pub fn run(
                 .collect();
 
             if !entries.is_empty() {
-                return Err(BenchError::UnmergedWorkspaces {
+                return Err(JigError::UnmergedWorkspaces {
                     name: name.to_string(),
                     workspaces: entries.join(", "),
                 });
@@ -73,7 +73,7 @@ pub fn run(
         &config.root,
         &crate::intent::IntentLog {
             operation: crate::intent::Operation::Destroy {
-                bench: name.to_string(),
+                jig: name.to_string(),
             },
             started: Utc::now(),
             pid: std::process::id(),
@@ -81,16 +81,16 @@ pub fn run(
     )?;
 
     // 6. Remove data and metadata
-    let paths = BenchPaths::new(&config.root, name);
+    let paths = JigPaths::new(&config.root, name);
     if paths.data_dir.exists() {
-        std::fs::remove_dir_all(&paths.data_dir).map_err(|e| BenchError::Io {
-            context: format!("removing data directory for bench \"{}\"", name),
+        std::fs::remove_dir_all(&paths.data_dir).map_err(|e| JigError::Io {
+            context: format!("removing data directory for jig \"{}\"", name),
             source: e,
         })?;
     }
     if paths.meta_file.exists() {
-        std::fs::remove_file(&paths.meta_file).map_err(|e| BenchError::Io {
-            context: format!("removing metadata for bench \"{}\"", name),
+        std::fs::remove_file(&paths.meta_file).map_err(|e| JigError::Io {
+            context: format!("removing metadata for jig \"{}\"", name),
             source: e,
         })?;
     }
@@ -99,7 +99,7 @@ pub fn run(
     let _ = std::fs::remove_file(&lock_path);
 
     crate::intent::clear_intent(&intent_path)?;
-    tracing::info!(bench = name, "bench destroyed");
+    tracing::info!(jig = name, "jig destroyed");
 
     let output = DestroyOutput {
         name: name.to_string(),

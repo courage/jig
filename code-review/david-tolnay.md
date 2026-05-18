@@ -1,4 +1,4 @@
-# Implementation Review: managed-benches
+# Implementation Review: managed-jigs
 
 **Reviewer**: David Tolnay
 **Date**: 2026-05-18
@@ -17,15 +17,15 @@ implementation. `helpers::write_meta` calls `std::fs::write` directly to the
 final path:
 
 ```rust
-std::fs::write(&paths.meta_file, content).map_err(|e| BenchError::Io {
-    context: format!("writing metadata for bench \"{}\"", name),
+std::fs::write(&paths.meta_file, content).map_err(|e| JigError::Io {
+    context: format!("writing metadata for jig \"{}\"", name),
     source: e,
 })?;
 ```
 
 If the process crashes or is killed during this write, the metadata file is
 truncated or partially written. The next `read_meta` call will fail with a TOML
-parse error, and the bench is effectively bricked until someone manually
+parse error, and the jig is effectively bricked until someone manually
 reconstructs the file.
 
 The fix is write-to-temp-then-rename:
@@ -46,10 +46,10 @@ but does not ensure atomicity. If the process crashes between `create` (which
 truncates) and `write_all`, you have an empty intent file. Use
 write-to-temp-then-rename here too.
 
-## 2. The `BenchError::Command` variant is a catch-all
+## 2. The `JigError::Command` variant is a catch-all
 
 The error enum is thoughtfully designed. Every lifecycle error variant includes
-remediation in the Display message. Good. But `BenchError::Command` is used
+remediation in the Display message. Good. But `JigError::Command` is used
 for at least six distinct failure modes:
 
 - Repo source path missing
@@ -91,15 +91,15 @@ pub fn parse_repo_flag(value: &str) -> Result<RepoFlag, String> {
 This function is called from `create.rs` and the error is immediately wrapped:
 
 ```rust
-parse_repo_flag(f).map_err(|detail| BenchError::Command {
+parse_repo_flag(f).map_err(|detail| JigError::Command {
     context: "parsing --repo flag".to_string(),
     detail,
 })
 ```
 
-The function should return `Result<RepoFlag, BenchError>` directly. Or, if you
+The function should return `Result<RepoFlag, JigError>` directly. Or, if you
 want `types.rs` to remain free of error dependencies, define a `RepoParseError`
-type in `types.rs` and have a `From<RepoParseError> for BenchError` impl. Using
+type in `types.rs` and have a `From<RepoParseError> for JigError` impl. Using
 `String` as an error type is a code smell that causes information loss and makes
 the call site noisier.
 
@@ -114,7 +114,7 @@ Several places pass paths to subprocess commands via `to_string_lossy()`:
 
 ```rust
 // sync.rs, merge.rs
-&bench_repo_path.to_string_lossy(),
+&jig_repo_path.to_string_lossy(),
 ```
 
 `to_string_lossy` replaces invalid UTF-8 bytes with the Unicode replacement
@@ -132,7 +132,7 @@ The current helper `run(cmd, args: &[&str], ...)` forces string conversion.
 Consider changing the signature to accept `&[impl AsRef<OsStr>]`, or at minimum
 use `OsString` instead of `&str` for path-valued arguments.
 
-This is unlikely to matter in practice (bench names and common repo paths are
+This is unlikely to matter in practice (jig names and common repo paths are
 ASCII), but it is a correctness issue in the general case and the fix aligns
 the code with Rust's path handling model.
 
@@ -258,7 +258,7 @@ The fix is either:
 - Use a test-specific environment wrapper
 
 The same issue applies to `test_resolve_config_env_overrides`, which sets and
-removes `BENCH_ROOT` and `BENCH_MOUNT_DIR`.
+removes `JIG_ROOT` and `JIG_MOUNT_DIR`.
 
 ## 10. Missing `#[must_use]` annotations
 
@@ -290,7 +290,7 @@ pub fn derive_repo_name(source: &str) -> String {
 ```
 
 Edge cases:
-- `derive_repo_name(".git")` returns `""` — an empty string bench repo name
+- `derive_repo_name(".git")` returns `""` — an empty string jig repo name
 - `derive_repo_name("")` returns `""` — same
 - `derive_repo_name("/")` returns `""` — after trimming, empty
 - `derive_repo_name("///")` returns `""` — same
@@ -318,7 +318,7 @@ The dependency set is conservative and appropriate. A few notes:
   is more mature for TOML round-tripping.
 
 - **No `anyhow`**: This is a deliberate choice and I respect it. The
-  custom `BenchError` enum is more work but gives structured errors with
+  custom `JigError` enum is more work but gives structured errors with
   per-variant exit codes and JSON output. This is the right tradeoff for a CLI
   tool that needs machine-readable error output.
 
@@ -337,7 +337,7 @@ Prioritized list:
 
 1. **Atomic write for `write_meta` and `write_intent`** — data corruption risk
 2. **Fix `to_string_lossy` path handling** — correctness
-3. **Split `BenchError::Command`** — API quality for JSON consumers
+3. **Split `JigError::Command`** — API quality for JSON consumers
 4. **Add parentheses in `is_url`** — readability
 5. **Implement or remove `--verbose`** — user-facing correctness
 6. **`#[must_use]` on guard types** — defensive annotation

@@ -1,6 +1,6 @@
 //! Stateful lifecycle tests — Hughes' state machine approach.
 //!
-//! Generates random sequences of bench lifecycle commands and verifies that
+//! Generates random sequences of jig lifecycle commands and verifies that
 //! invariants hold after every command. Uses proptest for generation.
 
 use crate::cli::OutputFormat;
@@ -8,7 +8,7 @@ use crate::commands;
 use crate::config::Config;
 use crate::exec::test_support::TestVmManager;
 use crate::intent;
-use crate::types::{BenchPaths, BenchState};
+use crate::types::{JigPaths, JigState};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -19,33 +19,33 @@ use tempfile::TempDir;
 
 #[derive(Debug, Clone)]
 struct Model {
-    /// Known benches and their expected states.
-    benches: HashMap<String, BenchState>,
-    /// VM → bench attachments.
-    vm_to_bench: HashMap<String, String>,
+    /// Known jigs and their expected states.
+    jigs: HashMap<String, JigState>,
+    /// VM → jig attachments.
+    vm_to_jig: HashMap<String, String>,
 }
 
 impl Model {
     fn new() -> Self {
         Model {
-            benches: HashMap::new(),
-            vm_to_bench: HashMap::new(),
+            jigs: HashMap::new(),
+            vm_to_jig: HashMap::new(),
         }
     }
 
-    fn bench_exists(&self, name: &str) -> bool {
-        self.benches.contains_key(name)
+    fn jig_exists(&self, name: &str) -> bool {
+        self.jigs.contains_key(name)
     }
 
-    fn vm_attached_to(&self, bench: &str) -> Option<&String> {
-        self.vm_to_bench
+    fn vm_attached_to(&self, jig: &str) -> Option<&String> {
+        self.vm_to_jig
             .iter()
-            .find(|(_, b)| b.as_str() == bench)
+            .find(|(_, b)| b.as_str() == jig)
             .map(|(vm, _)| vm)
     }
 
     fn vm_is_free(&self, vm: &str) -> bool {
-        !self.vm_to_bench.contains_key(vm)
+        !self.vm_to_jig.contains_key(vm)
     }
 }
 
@@ -58,7 +58,7 @@ struct TestHarness {
     vm_mgr: TestVmManager,
     _root_dir: TempDir,
     _mount_dir: TempDir,
-    /// Fixture git repo for creating benches.
+    /// Fixture git repo for creating jigs.
     fixture_repo: PathBuf,
     _fixtures_dir: TempDir,
 }
@@ -131,8 +131,8 @@ enum Cmd {
     Create { name: String },
     Destroy { name: String },
     Shelve { name: String },
-    AttachVm { bench: String, vm: String },
-    DetachVm { bench: String },
+    AttachVm { jig: String, vm: String },
+    DetachVm { jig: String },
     Fork { source: String, new_name: String },
     Doctor,
 }
@@ -142,16 +142,16 @@ fn generate_commands(model: &mut Model, _harness: &TestHarness, rng: &mut impl R
     let mut cmds = Vec::new();
     let num_steps = rng.random_range(5..20);
 
-    let bench_names: Vec<String> = (0..6).map(|i| format!("bench-{i}")).collect();
+    let jig_names: Vec<String> = (0..6).map(|i| format!("jig-{i}")).collect();
     let vm_names: Vec<String> = (0..3).map(|i| format!("vm-{i}")).collect();
 
     for _ in 0..num_steps {
         // Weight toward commands that have valid preconditions
-        let existing: Vec<_> = model.benches.keys().cloned().collect();
+        let existing: Vec<_> = model.jigs.keys().cloned().collect();
         let active: Vec<_> = model
-            .benches
+            .jigs
             .iter()
-            .filter(|(_, s)| **s == BenchState::Active)
+            .filter(|(_, s)| **s == JigState::Active)
             .map(|(n, _)| n.clone())
             .collect();
         let detached_active: Vec<_> = active
@@ -159,9 +159,9 @@ fn generate_commands(model: &mut Model, _harness: &TestHarness, rng: &mut impl R
             .filter(|n| model.vm_attached_to(n).is_none())
             .cloned()
             .collect();
-        let non_existing: Vec<_> = bench_names
+        let non_existing: Vec<_> = jig_names
             .iter()
-            .filter(|n| !model.bench_exists(n))
+            .filter(|n| !model.jig_exists(n))
             .cloned()
             .collect();
         let free_vms: Vec<_> = vm_names
@@ -170,7 +170,7 @@ fn generate_commands(model: &mut Model, _harness: &TestHarness, rng: &mut impl R
             .cloned()
             .collect();
         let attached: Vec<_> = model
-            .benches
+            .jigs
             .keys()
             .filter(|n| model.vm_attached_to(n).is_some())
             .cloned()
@@ -191,14 +191,14 @@ fn generate_commands(model: &mut Model, _harness: &TestHarness, rng: &mut impl R
         }
 
         if !detached_active.is_empty() && !free_vms.is_empty() {
-            let bench = detached_active[rng.random_range(0..detached_active.len())].clone();
+            let jig = detached_active[rng.random_range(0..detached_active.len())].clone();
             let vm = free_vms[rng.random_range(0..free_vms.len())].clone();
-            options.push((Cmd::AttachVm { bench, vm }, 3));
+            options.push((Cmd::AttachVm { jig, vm }, 3));
         }
 
         if !attached.is_empty() {
-            let bench = attached[rng.random_range(0..attached.len())].clone();
-            options.push((Cmd::DetachVm { bench }, 2));
+            let jig = attached[rng.random_range(0..attached.len())].clone();
+            options.push((Cmd::DetachVm { jig }, 2));
         }
 
         if !existing.is_empty() && !non_existing.is_empty() {
@@ -229,30 +229,30 @@ fn generate_commands(model: &mut Model, _harness: &TestHarness, rng: &mut impl R
         // Apply to model
         match &cmd {
             Cmd::Create { name } => {
-                model.benches.insert(name.clone(), BenchState::Active);
+                model.jigs.insert(name.clone(), JigState::Active);
             }
             Cmd::Destroy { name } => {
-                model.benches.remove(name);
+                model.jigs.remove(name);
             }
             Cmd::Shelve { name } => {
-                model.benches.insert(name.clone(), BenchState::Shelved);
+                model.jigs.insert(name.clone(), JigState::Shelved);
             }
-            Cmd::AttachVm { bench, vm } => {
-                model.vm_to_bench.insert(vm.clone(), bench.clone());
-                // Attach auto-activates shelved benches
-                model.benches.insert(bench.clone(), BenchState::Active);
+            Cmd::AttachVm { jig, vm } => {
+                model.vm_to_jig.insert(vm.clone(), jig.clone());
+                // Attach auto-activates shelved jigs
+                model.jigs.insert(jig.clone(), JigState::Active);
             }
-            Cmd::DetachVm { bench } => {
+            Cmd::DetachVm { jig } => {
                 let vm = model
-                    .vm_attached_to(bench)
+                    .vm_attached_to(jig)
                     .cloned()
                     .expect("detach requires attachment");
-                model.vm_to_bench.remove(&vm);
+                model.vm_to_jig.remove(&vm);
             }
             Cmd::Fork { source, new_name } => {
-                let _state = model.benches.get(source).copied().unwrap();
-                // Fork always creates an Active bench
-                model.benches.insert(new_name.clone(), BenchState::Active);
+                let _state = model.jigs.get(source).copied().unwrap();
+                // Fork always creates an Active jig
+                model.jigs.insert(new_name.clone(), JigState::Active);
             }
             Cmd::Doctor => {}
         }
@@ -287,25 +287,25 @@ fn execute_cmd(cmd: &Cmd, harness: &TestHarness) {
             commands::shelve::run(&harness.config, name, &format)
                 .unwrap_or_else(|e| panic!("shelve {name} failed: {e}"));
         }
-        Cmd::AttachVm { bench, vm } => {
+        Cmd::AttachVm { jig, vm } => {
             commands::attach::run_with_vm_manager(
                 &harness.config,
-                bench,
+                jig,
                 vm,
                 &harness.vm_mgr,
                 &format,
             )
-            .unwrap_or_else(|e| panic!("attach {bench} {vm} failed: {e}"));
+            .unwrap_or_else(|e| panic!("attach {jig} {vm} failed: {e}"));
         }
-        Cmd::DetachVm { bench } => {
+        Cmd::DetachVm { jig } => {
             commands::detach::run_with_vm_manager(
                 &harness.config,
-                bench,
+                jig,
                 None,
                 &harness.vm_mgr,
                 &format,
             )
-            .unwrap_or_else(|e| panic!("detach {bench} failed: {e}"));
+            .unwrap_or_else(|e| panic!("detach {jig} failed: {e}"));
         }
         Cmd::Fork { source, new_name } => {
             commands::fork::run(&harness.config, source, new_name, None, &format)
@@ -327,30 +327,30 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
     let mount = &harness.config.mount_dir;
 
     // Invariant 1: metadata ↔ data consistency
-    // Every bench in the model has both a meta file and a data dir.
-    for (name, expected_state) in &model.benches {
-        let paths = BenchPaths::new(root, name);
+    // Every jig in the model has both a meta file and a data dir.
+    for (name, expected_state) in &model.jigs {
+        let paths = JigPaths::new(root, name);
         assert!(
             paths.meta_file.exists(),
-            "step {step} ({cmd:?}): meta file missing for bench {name}"
+            "step {step} ({cmd:?}): meta file missing for jig {name}"
         );
         assert!(
             paths.data_dir.is_dir(),
-            "step {step} ({cmd:?}): data dir missing for bench {name}"
+            "step {step} ({cmd:?}): data dir missing for jig {name}"
         );
 
         // Check state matches
         let meta = commands::helpers::read_meta(root, name)
             .unwrap_or_else(|e| panic!("step {step}: read_meta({name}) failed: {e}"));
         assert_eq!(
-            meta.bench.state, *expected_state,
-            "step {step} ({cmd:?}): state mismatch for bench {name}: expected {expected_state:?}, got {:?}",
-            meta.bench.state
+            meta.jig.state, *expected_state,
+            "step {step} ({cmd:?}): state mismatch for jig {name}: expected {expected_state:?}, got {:?}",
+            meta.jig.state
         );
     }
 
     // Invariant 2: no orphaned meta or data
-    // Every meta file on disk corresponds to a bench in the model.
+    // Every meta file on disk corresponds to a jig in the model.
     let meta_dir = root.join("meta");
     if meta_dir.exists() {
         for entry in std::fs::read_dir(&meta_dir).unwrap().flatten() {
@@ -362,7 +362,7 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
                         continue;
                     }
                     assert!(
-                        model.bench_exists(stem),
+                        model.jig_exists(stem),
                         "step {step} ({cmd:?}): orphaned meta file for {stem}"
                     );
                 }
@@ -376,7 +376,7 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
             if entry.path().is_dir() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 assert!(
-                    model.bench_exists(&name),
+                    model.jig_exists(&name),
                     "step {step} ({cmd:?}): orphaned data dir for {name}"
                 );
             }
@@ -384,15 +384,15 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
     }
 
     // Invariant 3: symlink validity
-    // Every VM→bench attachment in the model corresponds to a valid symlink.
-    for (vm, bench) in &model.vm_to_bench {
+    // Every VM→jig attachment in the model corresponds to a valid symlink.
+    for (vm, jig) in &model.vm_to_jig {
         let link = mount.join(vm);
         assert!(
             link.is_symlink(),
-            "step {step} ({cmd:?}): expected symlink for VM {vm} -> bench {bench}"
+            "step {step} ({cmd:?}): expected symlink for VM {vm} -> jig {jig}"
         );
         let target = std::fs::read_link(&link).unwrap();
-        let expected = BenchPaths::new(root, bench).data_dir;
+        let expected = JigPaths::new(root, jig).data_dir;
         assert_eq!(
             target, expected,
             "step {step} ({cmd:?}): symlink target mismatch for VM {vm}"
@@ -401,7 +401,7 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
 
     // No symlinks exist for VMs not in the model
     if mount.exists() {
-        let expected_vms: HashSet<_> = model.vm_to_bench.keys().cloned().collect();
+        let expected_vms: HashSet<_> = model.vm_to_jig.keys().cloned().collect();
         for entry in std::fs::read_dir(mount).unwrap().flatten() {
             let path = entry.path();
             if path.is_symlink() {
@@ -415,18 +415,18 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
     }
 
     // Invariant 4: shelved-implies-detached
-    for (name, state) in &model.benches {
-        if *state == BenchState::Shelved {
+    for (name, state) in &model.jigs {
+        if *state == JigState::Shelved {
             assert!(
                 model.vm_attached_to(name).is_none(),
-                "step {step} ({cmd:?}): shelved bench {name} has VM attached"
+                "step {step} ({cmd:?}): shelved jig {name} has VM attached"
             );
         }
     }
 
     // Invariant 5: directory structure completeness
-    for name in model.benches.keys() {
-        let paths = BenchPaths::new(root, name);
+    for name in model.jigs.keys() {
+        let paths = JigPaths::new(root, name);
         assert!(paths.repos_writable.is_dir(), "step {step}: missing repos/writable for {name}");
         assert!(paths.repos_readonly.is_dir(), "step {step}: missing repos/readonly for {name}");
         assert!(paths.artifacts.is_dir(), "step {step}: missing artifacts for {name}");
@@ -469,29 +469,29 @@ fn lifecycle_state_machine_deterministic() {
             // Update model after execution
             match cmd {
                 Cmd::Create { name } => {
-                    model.benches.insert(name.clone(), BenchState::Active);
+                    model.jigs.insert(name.clone(), JigState::Active);
                 }
                 Cmd::Destroy { name } => {
-                    model.benches.remove(name);
+                    model.jigs.remove(name);
                 }
                 Cmd::Shelve { name } => {
-                    model.benches.insert(name.clone(), BenchState::Shelved);
+                    model.jigs.insert(name.clone(), JigState::Shelved);
                 }
-                Cmd::AttachVm { bench, vm } => {
-                    model.vm_to_bench.insert(vm.clone(), bench.clone());
-                    model.benches.insert(bench.clone(), BenchState::Active);
+                Cmd::AttachVm { jig, vm } => {
+                    model.vm_to_jig.insert(vm.clone(), jig.clone());
+                    model.jigs.insert(jig.clone(), JigState::Active);
                 }
-                Cmd::DetachVm { bench } => {
+                Cmd::DetachVm { jig } => {
                     let vm = model
-                        .vm_to_bench
+                        .vm_to_jig
                         .iter()
-                        .find(|(_, b)| b.as_str() == bench)
+                        .find(|(_, b)| b.as_str() == jig)
                         .map(|(v, _)| v.clone())
                         .unwrap();
-                    model.vm_to_bench.remove(&vm);
+                    model.vm_to_jig.remove(&vm);
                 }
                 Cmd::Fork { source: _, new_name } => {
-                    model.benches.insert(new_name.clone(), BenchState::Active);
+                    model.jigs.insert(new_name.clone(), JigState::Active);
                 }
                 Cmd::Doctor => {}
             }
@@ -520,7 +520,7 @@ fn create_destroy_leaves_no_trace() {
     .unwrap();
 
     // Verify exists
-    assert!(BenchPaths::new(&harness.config.root, "ephemeral")
+    assert!(JigPaths::new(&harness.config.root, "ephemeral")
         .meta_file
         .exists());
 
@@ -536,7 +536,7 @@ fn create_destroy_leaves_no_trace() {
     commands::doctor::run(&harness.config, false, &format).unwrap();
 }
 
-/// Attach-then-detach returns bench to original state.
+/// Attach-then-detach returns jig to original state.
 #[test]
 fn attach_detach_roundtrip() {
     let harness = TestHarness::new();
@@ -555,7 +555,7 @@ fn attach_detach_roundtrip() {
 
     // Record pre-attach state
     let pre_meta = commands::helpers::read_meta(&harness.config.root, "roundtrip").unwrap();
-    assert_eq!(pre_meta.bench.state, BenchState::Active);
+    assert_eq!(pre_meta.jig.state, JigState::Active);
 
     // Attach
     commands::attach::run_with_vm_manager(
@@ -586,14 +586,14 @@ fn attach_detach_roundtrip() {
 
     // State should still be active
     let post_meta = commands::helpers::read_meta(&harness.config.root, "roundtrip").unwrap();
-    assert_eq!(post_meta.bench.state, BenchState::Active);
+    assert_eq!(post_meta.jig.state, JigState::Active);
 
     // No stale intents
     let stale = intent::check_stale_intents(&harness.config.root).unwrap();
     assert!(stale.is_empty());
 }
 
-/// Fork creates an independent bench: mutating one doesn't affect the other.
+/// Fork creates an independent jig: mutating one doesn't affect the other.
 #[test]
 fn fork_independence() {
     let harness = TestHarness::new();
@@ -624,15 +624,15 @@ fn fork_independence() {
 
     // Child still exists and is healthy
     let child_meta = commands::helpers::read_meta(&harness.config.root, "child").unwrap();
-    assert_eq!(child_meta.bench.name, "child");
+    assert_eq!(child_meta.jig.name, "child");
     assert_eq!(
-        child_meta.bench.description.as_deref(),
+        child_meta.jig.description.as_deref(),
         Some("the child")
     );
-    assert_eq!(child_meta.bench.state, BenchState::Active);
+    assert_eq!(child_meta.jig.state, JigState::Active);
 
     // Directory structure is intact
-    let paths = BenchPaths::new(&harness.config.root, "child");
+    let paths = JigPaths::new(&harness.config.root, "child");
     assert!(paths.data_dir.is_dir());
     assert!(paths.repos_writable.is_dir());
 }
@@ -648,12 +648,12 @@ fn doctor_detects_all_corruption_types() {
     std::fs::create_dir_all(root.join("data/orphan-data")).unwrap();
 
     // Create orphaned meta
-    let orphan_meta = crate::types::BenchMeta {
+    let orphan_meta = crate::types::JigMeta {
         schema: crate::types::CURRENT_SCHEMA,
-        bench: crate::types::BenchInfo {
+        jig: crate::types::JigInfo {
             name: "orphan-meta".to_string(),
             description: None,
-            state: BenchState::Active,
+            state: JigState::Active,
             created: chrono::Utc::now(),
             last_active: None,
             last_merged: None,
@@ -673,7 +673,7 @@ fn doctor_detects_all_corruption_types() {
     // Create stale intent
     let intent = intent::IntentLog {
         operation: intent::Operation::Create {
-            bench: "stale".to_string(),
+            jig: "stale".to_string(),
         },
         started: chrono::Utc::now(),
         pid: 999999999,
