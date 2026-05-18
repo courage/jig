@@ -110,6 +110,7 @@ pub mod jj {
         run("jj", &["git", "init", "--colocate"], Some(repo)).map(|_| ())
     }
 
+    #[allow(dead_code)]
     pub fn workspace_list(repo: &Path) -> Result<Vec<String>, BenchError> {
         let output = run("jj", &["workspace", "list"], Some(repo))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -126,6 +127,7 @@ pub mod jj {
             .collect())
     }
 
+    #[allow(dead_code)]
     pub fn log(repo: &Path, extra_args: &[&str]) -> Result<String, BenchError> {
         let mut args = vec!["log"];
         args.extend_from_slice(extra_args);
@@ -224,6 +226,7 @@ pub mod systemctl {
 pub trait VmManager {
     fn stop(&self, vm: &str) -> Result<(), BenchError>;
     fn start(&self, vm: &str) -> Result<(), BenchError>;
+    #[allow(dead_code)]
     fn is_active(&self, vm: &str) -> Result<bool, BenchError>;
 }
 
@@ -248,6 +251,7 @@ pub mod test_support {
     use std::cell::RefCell;
 
     /// Test VM manager that records calls and returns configurable responses.
+    #[allow(dead_code)]
     pub struct TestVmManager {
         pub calls: RefCell<Vec<(String, String)>>,
         pub active_vms: RefCell<std::collections::HashSet<String>>,
@@ -255,6 +259,7 @@ pub mod test_support {
     }
 
     impl TestVmManager {
+        #[allow(dead_code)]
         pub fn new() -> Self {
             TestVmManager {
                 calls: RefCell::new(Vec::new()),

@@ -60,6 +60,7 @@ pub struct RepoFlag {
 /// All resolved paths for a bench, computed from config.
 #[derive(Debug, Clone)]
 pub struct BenchPaths {
+    #[allow(dead_code)]
     pub root: PathBuf,
     pub meta_file: PathBuf,
     pub data_dir: PathBuf,
