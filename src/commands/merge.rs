@@ -78,9 +78,15 @@ pub fn run(
     }
     let _source_lock = FileLock::try_acquire(&source_lock_path)?;
 
-    // 6. Set up temp remote in source repo
+    // 6. Export jj bookmarks to git refs (no-op for pure-git repos)
     let paths = JigPaths::new(&config.root, name);
     let jig_repo_path = paths.repos_writable.join(&repo.name);
+
+    if crate::exec::jj::git_export(&jig_repo_path)? {
+        tracing::info!(jig = name, repo = %repo.name, "exported jj bookmarks to git");
+    }
+
+    // 7. Set up temp remote in source repo
     let temp_remote = format!("jig-merge-{}-{}", name, std::process::id());
 
     crate::exec::git::add_remote(

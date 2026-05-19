@@ -157,6 +157,22 @@ pub mod jj {
             .collect())
     }
 
+    /// Export jj bookmarks to git refs. Returns Ok(true) if export ran,
+    /// Ok(false) if the repo is not a jj repo, or Err on failure.
+    pub fn git_export(repo: &Path) -> Result<bool, JigError> {
+        if !repo.join(".jj").exists() {
+            return Ok(false);
+        }
+        tracing::debug!(repo = %repo.display(), "exporting jj bookmarks to git");
+        match run("jj", &["git", "export"], Some(repo)) {
+            Ok(_) => Ok(true),
+            Err(e) => {
+                tracing::warn!(error = %e, "jj git export failed — git refs may be stale");
+                Ok(false)
+            }
+        }
+    }
+
     #[allow(dead_code)]
     pub fn log(repo: &Path, extra_args: &[&str]) -> Result<String, JigError> {
         let mut args = vec!["log"];
