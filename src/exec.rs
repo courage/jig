@@ -176,6 +176,22 @@ pub mod jj {
             .collect())
     }
 
+    /// Import git refs into jj. Returns Ok(true) if import ran,
+    /// Ok(false) if the repo is not a jj repo, or Err on failure.
+    pub fn git_import(repo: &Path) -> Result<bool, JigError> {
+        if !repo.join(".jj").exists() {
+            return Ok(false);
+        }
+        tracing::debug!(repo = %repo.display(), "importing git refs into jj");
+        match run("jj", &["git", "import"], Some(repo)) {
+            Ok(_) => Ok(true),
+            Err(e) => {
+                tracing::warn!(error = %e, "jj git import failed — jj bookmarks may be stale");
+                Ok(false)
+            }
+        }
+    }
+
     /// Export jj bookmarks to git refs. Returns Ok(true) if export ran,
     /// Ok(false) if the repo is not a jj repo, or Err on failure.
     pub fn git_export(repo: &Path) -> Result<bool, JigError> {

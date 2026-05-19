@@ -72,17 +72,39 @@ pub fn run(
         &source_path.to_string_lossy(),
     )?;
 
-    let fetch_result = crate::exec::git::fetch_remote(&jig_repo_path, &temp_remote);
+    // Fetch, then update the local branch ref before removing the remote.
+    // The remote tracking refs (refs/remotes/<temp>/...) are deleted when the
+    // remote is removed, so we must resolve and persist the branch first.
+    let update_result = crate::exec::git::fetch_remote(&jig_repo_path, &temp_remote)
+        .and_then(|()| {
+            let remote_ref = format!("{temp_remote}/{branch}");
+            let fetched_oid = crate::exec::git::rev_parse(&jig_repo_path, &remote_ref)
+                .or_else(|_| crate::exec::git::rev_parse(&jig_repo_path, "FETCH_HEAD"))?;
+
+            // Step 5 (DESIGN.md): update local branch to match source
+            let local_ref = format!("refs/heads/{branch}");
+            crate::exec::git::update_ref(&jig_repo_path, &local_ref, &fetched_oid)?;
+
+            Ok(fetched_oid)
+        });
 
     // Always clean up remote
     if let Err(e) = crate::exec::git::remove_remote(&jig_repo_path, &temp_remote) {
         tracing::warn!(error = %e, "failed to remove temp remote");
     }
 
-    fetch_result?;
+    let fetched_oid = update_result?;
+
+    // If this is a jj-colocated repo, import the updated git refs so jj
+    // sees the new commits immediately (without waiting for the next jj op).
+    crate::exec::jj::git_import(&jig_repo_path)?;
 
     // 6. Report what was fetched
-    let summary = format!("Fetched latest changes from source into jig copy.\nBranch \"{branch}\" updated. Use jj or git to inspect new commits.");
+    let summary = format!(
+        "Fetched latest changes from source into jig copy.\n\
+         Branch \"{branch}\" updated to {}. Use jj or git to inspect new commits.",
+        &fetched_oid[..12.min(fetched_oid.len())]
+    );
 
     tracing::info!(jig = name, repo = %repo.name, "sync completed");
 

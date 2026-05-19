@@ -616,3 +616,350 @@ fn test_full_lifecycle_create_shelve_destroy() {
         .success()
         .stdout(predicate::str::contains("All clear"));
 }
+
+// ============================================================================
+// Sync tests
+// ============================================================================
+
+/// Helper: add a new commit to a git repo and return its hash.
+fn add_commit(repo: &Path, filename: &str, content: &str, message: &str) -> String {
+    std::fs::write(repo.join(filename), content).unwrap();
+    std::process::Command::new("git")
+        .args(["add", "."])
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args(["commit", "-m", message])
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// Helper: get the HEAD commit hash of a git repo.
+fn head_oid(repo: &Path) -> String {
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// Helper: resolve a branch ref to its commit hash.
+fn branch_oid(repo: &Path, branch: &str) -> String {
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", branch])
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// Helper: check if a commit is reachable from a branch.
+fn commit_reachable(repo: &Path, commit: &str, branch: &str) -> bool {
+    let result = std::process::Command::new("git")
+        .args(["merge-base", "--is-ancestor", commit, branch])
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    result.status.success()
+}
+
+#[test]
+fn test_sync_pulls_new_commits_into_jig() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+
+    // Create jig from source
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "sync-test", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/sync-test/repos/writable/fixture-repo");
+
+    // Record jig branch before sync
+    let before_oid = branch_oid(&jig_repo, "main");
+
+    // Add a new commit to the source repo (upstream advances)
+    let new_oid = add_commit(&source, "new-file.txt", "hello sync\n", "upstream advance");
+    assert_ne!(before_oid, new_oid);
+
+    // Sync should succeed and report the updated branch
+    jig_cmd(root.path(), mount.path())
+        .args(["sync", "sync-test"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Synced"))
+        .stdout(predicate::str::contains("updated to"));
+
+    // The jig's main branch should now point to the same commit as source.
+    // (Sync updates the branch ref but not the working tree — the agent
+    // uses jj, which manages working copies independently.)
+    let after_oid = branch_oid(&jig_repo, "main");
+    assert_eq!(
+        after_oid, new_oid,
+        "jig copy's main branch should match source after sync"
+    );
+
+    // The new commit should be reachable from main
+    assert!(
+        commit_reachable(&jig_repo, &new_oid, "main"),
+        "synced commit should be reachable from main"
+    );
+}
+
+#[test]
+fn test_sync_nonexistent_jig() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+
+    jig_cmd(root.path(), mount.path())
+        .args(["sync", "no-such-jig"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not found"));
+}
+
+#[test]
+fn test_sync_no_writable_repos() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+
+    // Create jig with no repos
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "empty-sync"])
+        .assert()
+        .success();
+
+    jig_cmd(root.path(), mount.path())
+        .args(["sync", "empty-sync"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("No writable repos"));
+}
+
+#[test]
+fn test_sync_idempotent_when_no_new_commits() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "sync-idem", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/sync-idem/repos/writable/fixture-repo");
+
+    let before_oid = branch_oid(&jig_repo, "main");
+
+    // Sync with no upstream changes
+    jig_cmd(root.path(), mount.path())
+        .args(["sync", "sync-idem"])
+        .assert()
+        .success();
+
+    let after_oid = branch_oid(&jig_repo, "main");
+    assert_eq!(before_oid, after_oid, "main should be unchanged when source has not advanced");
+}
+
+#[test]
+fn test_sync_multiple_upstream_commits() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "sync-multi", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    // Add multiple commits to source
+    let oid_a = add_commit(&source, "a.txt", "a\n", "commit a");
+    let oid_b = add_commit(&source, "b.txt", "b\n", "commit b");
+    let final_oid = add_commit(&source, "c.txt", "c\n", "commit c");
+
+    // Sync should bring all of them
+    jig_cmd(root.path(), mount.path())
+        .args(["sync", "sync-multi"])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/sync-multi/repos/writable/fixture-repo");
+
+    // Branch should point to the latest commit
+    assert_eq!(branch_oid(&jig_repo, "main"), final_oid);
+
+    // All three commits should be reachable
+    assert!(commit_reachable(&jig_repo, &oid_a, "main"));
+    assert!(commit_reachable(&jig_repo, &oid_b, "main"));
+    assert!(commit_reachable(&jig_repo, &final_oid, "main"));
+}
+
+// ============================================================================
+// Merge tests
+// ============================================================================
+
+#[test]
+fn test_merge_exports_jig_work_to_source() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "merge-test", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/merge-test/repos/writable/fixture-repo");
+
+    let source_before = head_oid(&source);
+
+    // Add a commit inside the jig copy
+    add_commit(&jig_repo, "agent-work.txt", "agent output\n", "agent work");
+
+    let jig_head = head_oid(&jig_repo);
+
+    // Merge should fast-forward source's main branch
+    jig_cmd(root.path(), mount.path())
+        .args(["merge", "merge-test"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Fast-forwarded"));
+
+    // Source's main branch ref should have advanced to include the jig's commit
+    let source_main = branch_oid(&source, "main");
+    assert_ne!(source_before, source_main, "source main should have advanced");
+    assert!(
+        commit_reachable(&source, &jig_head, "main"),
+        "jig commit should be reachable from source main after merge"
+    );
+}
+
+#[test]
+fn test_merge_dry_run_does_not_modify_source() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "merge-dry", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/merge-dry/repos/writable/fixture-repo");
+
+    let source_before = head_oid(&source);
+
+    add_commit(&jig_repo, "dry-file.txt", "dry run\n", "dry commit");
+
+    // Dry run should show commits but not modify source
+    jig_cmd(root.path(), mount.path())
+        .args(["merge", "merge-dry", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Dry run"))
+        .stdout(predicate::str::contains("dry commit"));
+
+    assert_eq!(
+        head_oid(&source),
+        source_before,
+        "dry-run should not modify source"
+    );
+}
+
+#[test]
+fn test_merge_nonexistent_jig() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+
+    jig_cmd(root.path(), mount.path())
+        .args(["merge", "no-such-jig"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not found"));
+}
+
+#[test]
+fn test_sync_then_merge_roundtrip() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "roundtrip", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/roundtrip/repos/writable/fixture-repo");
+
+    // 1. Source advances upstream
+    let upstream_oid = add_commit(&source, "upstream.txt", "from source\n", "upstream work");
+
+    // 2. Sync pulls it into jig
+    jig_cmd(root.path(), mount.path())
+        .args(["sync", "roundtrip"])
+        .assert()
+        .success();
+    assert_eq!(branch_oid(&jig_repo, "main"), upstream_oid);
+
+    // 3. Agent does work on top of synced state.
+    //    First reset the working tree to match the updated branch so the
+    //    new commit builds on the synced state.
+    std::process::Command::new("git")
+        .args(["reset", "--hard", "main"])
+        .current_dir(&jig_repo)
+        .output()
+        .unwrap();
+    let agent_oid = add_commit(&jig_repo, "agent.txt", "from agent\n", "agent work");
+
+    // 4. Merge exports agent work back to source
+    jig_cmd(root.path(), mount.path())
+        .args(["merge", "roundtrip"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Fast-forwarded"));
+
+    // Source's main branch should include both the upstream and agent commits
+    assert!(commit_reachable(&source, &upstream_oid, "main"));
+    assert!(commit_reachable(&source, &agent_oid, "main"));
+}
