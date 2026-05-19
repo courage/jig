@@ -622,18 +622,27 @@ fn test_full_lifecycle_create_shelve_destroy() {
 // ============================================================================
 
 /// Helper: add a new commit to a git repo and return its hash.
+///
+/// Uses `-c` flags to supply git identity so tests work in environments
+/// without a global gitconfig (e.g. Nix build sandbox).
 fn add_commit(repo: &Path, filename: &str, content: &str, message: &str) -> String {
     std::fs::write(repo.join(filename), content).unwrap();
-    std::process::Command::new("git")
+    let add = std::process::Command::new("git")
         .args(["add", "."])
         .current_dir(repo)
         .output()
         .unwrap();
-    std::process::Command::new("git")
-        .args(["commit", "-m", message])
+    assert!(add.status.success(), "git add failed: {}", String::from_utf8_lossy(&add.stderr));
+    let commit = std::process::Command::new("git")
+        .args([
+            "-c", "user.email=test@test.com",
+            "-c", "user.name=Test",
+            "commit", "-m", message,
+        ])
         .current_dir(repo)
         .output()
         .unwrap();
+    assert!(commit.status.success(), "git commit failed: {}", String::from_utf8_lossy(&commit.stderr));
     let output = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(repo)
