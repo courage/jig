@@ -175,7 +175,22 @@ pub fn run(
         })?;
     }
 
-    // 9. Write metadata
+    // 9. Pre-create lock files so sudo commands (attach/detach) open
+    //    existing user-owned files instead of creating root-owned ones.
+    let _ = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(crate::lock::global_lock_path(&config.root));
+    let _ = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(crate::lock::jig_lock_path(&config.root, name));
+
+    // 10. Write metadata
     let now = Utc::now();
     let meta = JigMeta {
         schema: CURRENT_SCHEMA,
@@ -191,7 +206,7 @@ pub fn run(
     };
     helpers::write_meta(&config.root, name, &meta)?;
 
-    // 10. Success — disarm rollback guard
+    // 11. Success — disarm rollback guard
     guard.disarm();
     crate::intent::clear_intent(&intent_path)?;
 

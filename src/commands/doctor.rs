@@ -255,6 +255,55 @@ pub fn run(config: &Config, fix: bool, format: &OutputFormat) -> Result<(), JigE
         }
     }
 
+    // 7. Check lock file permissions
+    let mut lock_paths = Vec::new();
+    // Global lock
+    let global_lock = config.root.join(".lock");
+    if global_lock.exists() {
+        lock_paths.push(global_lock);
+    }
+    // Per-jig locks in meta/
+    if meta_dir.exists() {
+        if let Ok(entries) = std::fs::read_dir(&meta_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("lock") {
+                    lock_paths.push(path);
+                }
+            }
+        }
+    }
+    for lock_path in &lock_paths {
+        let writable = std::fs::OpenOptions::new()
+            .write(true)
+            .open(lock_path)
+            .is_ok();
+        if !writable {
+            let display = lock_path
+                .strip_prefix(&config.root)
+                .unwrap_or(lock_path)
+                .display();
+            if fix {
+                match std::fs::remove_file(lock_path) {
+                    Ok(()) => {
+                        fixed.push(format!(
+                            "Removed lock file with wrong permissions: {display}"
+                        ));
+                    }
+                    Err(e) => {
+                        issues.push(format!(
+                            "Lock file with wrong permissions: {display} (failed to remove: {e})"
+                        ));
+                    }
+                }
+            } else {
+                issues.push(format!(
+                    "Lock file with wrong permissions: {display} (not writable by current user)"
+                ));
+            }
+        }
+    }
+
     let output = DoctorOutput { issues, fixed };
     output.print(format);
     Ok(())
@@ -388,6 +437,34 @@ mod tests {
         // Fix should remove broken symlink
         run(&config, true, &OutputFormat::Human).unwrap();
         assert!(!mount.join("vm-broken").exists());
+    }
+
+    #[test]
+    fn test_doctor_detects_bad_lock_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(root.join("meta")).unwrap();
+        std::fs::create_dir_all(root.join("data")).unwrap();
+
+        // Create a lock file with restrictive permissions
+        let lock_path = root.join("meta/test.lock");
+        std::fs::write(&lock_path, "").unwrap();
+        std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let config = Config {
+            root: root.clone(),
+            mount_dir: mount.clone(),
+        };
+
+        // Without fix: should detect the issue (run succeeds but reports issues)
+        run(&config, false, &OutputFormat::Human).unwrap();
+        assert!(lock_path.exists(), "lock file should still exist without --fix");
+
+        // With fix: should delete the lock file
+        run(&config, true, &OutputFormat::Human).unwrap();
+        assert!(!lock_path.exists(), "lock file should be removed with --fix");
     }
 
     #[test]

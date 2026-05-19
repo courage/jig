@@ -100,12 +100,15 @@ pub enum JigError {
     // --- Lock errors ---
     #[error("Another jig operation is in progress (lock held on {path}).\nWait for it to finish, or check for stale locks with: jig doctor")]
     LockContention { path: PathBuf },
+
+    #[error("Lock file {path} has wrong permissions (owned by another user).\nFix with: jig doctor --fix")]
+    LockPermission { path: PathBuf },
 }
 
 impl JigError {
     pub fn exit_code(&self) -> i32 {
         match self {
-            JigError::LockContention { .. } => EXIT_LOCK,
+            JigError::LockContention { .. } | JigError::LockPermission { .. } => EXIT_LOCK,
             _ => EXIT_ERROR,
         }
     }
@@ -133,6 +136,7 @@ impl JigError {
             JigError::Timeout { .. } => "Timeout",
             JigError::InvalidRepoSpec(_) => "InvalidRepoSpec",
             JigError::LockContention { .. } => "LockContention",
+            JigError::LockPermission { .. } => "LockPermission",
         }
     }
 
