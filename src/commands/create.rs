@@ -17,6 +17,7 @@ struct CreateOutput {
     name: String,
     repos: Vec<RepoSpec>,
     data_dir: PathBuf,
+    prompt_path: Option<PathBuf>,
 }
 
 impl CommandOutput for CreateOutput {
@@ -26,6 +27,9 @@ impl CommandOutput for CreateOutput {
         for repo in &self.repos {
             let mode = if repo.writable { "rw" } else { "ro" };
             println!("  repo: {} ({}) from {}", repo.name, mode, repo.source);
+        }
+        if let Some(path) = &self.prompt_path {
+            println!("  tip: to add a task prompt, edit {}", path.display());
         }
     }
 
@@ -197,6 +201,11 @@ pub fn run(
         name: name.to_string(),
         repos,
         data_dir: paths.data_dir,
+        prompt_path: if prompt_path.is_none() {
+            Some(paths.prompt)
+        } else {
+            None
+        },
     };
     output.print(format);
     Ok(())
