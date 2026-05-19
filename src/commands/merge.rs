@@ -142,54 +142,71 @@ fn do_merge(
     // Fetch from jig copy into source repo
     crate::exec::git::fetch_remote(source_path, temp_remote)?;
 
+    // Resolve FETCH_HEAD (what we just fetched)
+    let fetch_head = resolve_fetch_head(source_path, temp_remote)?;
+
     if dry_run {
-        // Show what would be merged
-        let range = format!("{branch}..{temp_remote}/HEAD");
+        let range = format!("{branch}..{fetch_head}");
         match crate::exec::git::log_oneline(source_path, &range) {
             Ok(log) if !log.trim().is_empty() => {
                 Ok(format!("Commits to be merged:\n{log}"))
             }
-            Ok(_) => Ok("No new commits to merge.".to_string()),
-            Err(_) => {
-                // Try FETCH_HEAD instead
-                let range = format!("{branch}..FETCH_HEAD");
-                match crate::exec::git::log_oneline(source_path, &range) {
-                    Ok(log) if !log.trim().is_empty() => {
-                        Ok(format!("Commits to be merged:\n{log}"))
-                    }
-                    _ => Ok("No new commits to merge (or unable to determine range).".to_string()),
-                }
-            }
+            _ => Ok("No new commits to merge.".to_string()),
         }
     } else {
-        // Attempt rebase of fetched commits onto branch
-        let result = crate::exec::run_unchecked(
-            "git",
-            &[
-                "rebase",
-                "--onto",
-                branch,
-                branch,
-                "FETCH_HEAD",
-            ],
-            Some(source_path),
-        )?;
+        let is_ff = crate::exec::git::is_ancestor(source_path, branch, &fetch_head)?;
 
-        if result.status.success() {
-            let head = crate::exec::git::rev_parse(source_path, "HEAD")
-                .unwrap_or_else(|_| "unknown".to_string());
-            Ok(format!("Rebased onto {branch}. New HEAD: {head}"))
+        if is_ff {
+            // Fast-forward: just advance the branch ref (works for bare and non-bare repos)
+            let refname = format!("refs/heads/{branch}");
+            crate::exec::git::update_ref(source_path, &refname, &fetch_head)?;
+            Ok(format!("Fast-forwarded {branch} to {}", &fetch_head[..12.min(fetch_head.len())]))
         } else {
-            // Abort the rebase
-            let _ = crate::exec::run_unchecked("git", &["rebase", "--abort"], Some(source_path));
-            let stderr = String::from_utf8_lossy(&result.stderr);
-            Err(JigError::Command {
-                context: "merge rebase".to_string(),
-                detail: format!(
-                    "Rebase failed (conflicts?). Aborted.\n{}",
-                    stderr.trim()
-                ),
-            })
+            // Non-fast-forward: rebase requires a work tree
+            let is_bare = crate::exec::git::is_bare(source_path)?;
+            if is_bare {
+                return Err(JigError::Command {
+                    context: "merge rebase".to_string(),
+                    detail: format!(
+                        "History has diverged (not a fast-forward) and source repo is bare.\n\
+                         To resolve: run `jig sync` to pull upstream changes into the jig, \
+                         rebase inside the jig, then retry `jig merge`."
+                    ),
+                });
+            }
+
+            let result = crate::exec::run_unchecked(
+                "git",
+                &["rebase", "--onto", branch, branch, "FETCH_HEAD"],
+                Some(source_path),
+            )?;
+
+            if result.status.success() {
+                let head = crate::exec::git::rev_parse(source_path, "HEAD")
+                    .unwrap_or_else(|_| "unknown".to_string());
+                Ok(format!("Rebased onto {branch}. New HEAD: {head}"))
+            } else {
+                let _ = crate::exec::run_unchecked("git", &["rebase", "--abort"], Some(source_path));
+                let stderr = String::from_utf8_lossy(&result.stderr);
+                Err(JigError::Command {
+                    context: "merge rebase".to_string(),
+                    detail: format!(
+                        "Rebase failed (conflicts?). Aborted.\n{}",
+                        stderr.trim()
+                    ),
+                })
+            }
         }
     }
+}
+
+/// Resolve the fetched HEAD, trying the remote tracking ref first, then FETCH_HEAD.
+fn resolve_fetch_head(source_path: &std::path::Path, temp_remote: &str) -> Result<String, JigError> {
+    let remote_head = format!("{temp_remote}/HEAD");
+    crate::exec::git::rev_parse(source_path, &remote_head)
+        .or_else(|_| crate::exec::git::rev_parse(source_path, "FETCH_HEAD"))
+        .map_err(|_| JigError::Command {
+            context: "merge".to_string(),
+            detail: "Could not resolve fetched HEAD".to_string(),
+        })
 }

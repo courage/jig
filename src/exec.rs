@@ -131,6 +131,25 @@ pub mod git {
         )?;
         Ok(String::from_utf8_lossy(&output.stdout).to_string())
     }
+
+    pub fn is_bare(repo: &Path) -> Result<bool, JigError> {
+        let output = run("git", &["rev-parse", "--is-bare-repository"], Some(repo))?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim() == "true")
+    }
+
+    /// Returns true if `ancestor` is an ancestor of `descendant`.
+    pub fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Result<bool, JigError> {
+        let result = run_unchecked(
+            "git",
+            &["merge-base", "--is-ancestor", ancestor, descendant],
+            Some(repo),
+        )?;
+        Ok(result.status.success())
+    }
+
+    pub fn update_ref(repo: &Path, refname: &str, new_oid: &str) -> Result<(), JigError> {
+        run("git", &["update-ref", refname, new_oid], Some(repo)).map(|_| ())
+    }
 }
 
 pub mod jj {
