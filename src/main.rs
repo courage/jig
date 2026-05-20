@@ -5,9 +5,11 @@ use jig::error::{self, EXIT_ERROR, EXIT_OK};
 use jig::intent;
 use jig::logging;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 fn main() {
+    clap_complete::env::CompleteEnv::with_factory(Cli::command).complete();
+
     let cli = Cli::parse();
     logging::init(&cli.format);
 

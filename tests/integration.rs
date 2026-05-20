@@ -923,6 +923,102 @@ fn test_merge_nonexistent_jig() {
         .stderr(predicate::str::contains("not found"));
 }
 
+// ============================================================================
+// Dynamic completion tests
+// ============================================================================
+
+/// Helper: invoke the binary in completion mode simulating bash Tab press.
+/// `words` are the COMP_WORDS tokens, `index` is COMP_CWORD (which word is being completed).
+fn complete_bash(root: &Path, words: &[&str], index: usize) -> Vec<String> {
+    let mut cmd = Command::cargo_bin("jig").unwrap();
+    cmd.env("COMPLETE", "bash")
+        .env("_CLAP_COMPLETE_INDEX", index.to_string())
+        .env("JIG_ROOT", root)
+        .arg("--");
+    for w in words {
+        cmd.arg(w);
+    }
+    let output = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .map(|l| l.to_string())
+        .collect()
+}
+
+#[test]
+fn test_dynamic_completion_jig_names() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+
+    // Create two jigs
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "alpha"])
+        .assert()
+        .success();
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "bravo"])
+        .assert()
+        .success();
+
+    // Complete `jig status <TAB>` — should include both jig names
+    let completions = complete_bash(root.path(), &["jig", "status", ""], 2);
+    assert!(
+        completions.contains(&"alpha".to_string()),
+        "expected 'alpha' in completions: {completions:?}"
+    );
+    assert!(
+        completions.contains(&"bravo".to_string()),
+        "expected 'bravo' in completions: {completions:?}"
+    );
+}
+
+#[test]
+fn test_dynamic_completion_jig_name_prefix_filter() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "alpha"])
+        .assert()
+        .success();
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "bravo"])
+        .assert()
+        .success();
+
+    // Complete `jig destroy a<TAB>` — should include alpha but not bravo
+    let completions = complete_bash(root.path(), &["jig", "destroy", "a"], 2);
+    assert!(
+        completions.contains(&"alpha".to_string()),
+        "expected 'alpha' in completions: {completions:?}"
+    );
+    assert!(
+        !completions.contains(&"bravo".to_string()),
+        "did not expect 'bravo' in completions: {completions:?}"
+    );
+}
+
+#[test]
+fn test_dynamic_completion_across_subcommands() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "myjig"])
+        .assert()
+        .success();
+
+    // Jig names should complete for status, destroy, shelve, merge, sync
+    for subcmd in &["status", "destroy", "shelve", "merge", "sync"] {
+        let completions = complete_bash(root.path(), &["jig", subcmd, ""], 2);
+        assert!(
+            completions.contains(&"myjig".to_string()),
+            "expected 'myjig' in completions for `jig {subcmd}`: {completions:?}"
+        );
+    }
+}
+
 #[test]
 fn test_sync_then_merge_roundtrip() {
     let root = TempDir::new().unwrap();

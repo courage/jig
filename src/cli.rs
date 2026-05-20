@@ -1,4 +1,7 @@
 use clap::{Parser, Subcommand, ValueEnum};
+use clap_complete::engine::ArgValueCompleter;
+
+use crate::completions::{complete_jig_name, complete_vm_name};
 
 #[derive(Parser)]
 #[command(name = "jig", about = "Manage microVM workstream jigs")]
@@ -41,6 +44,7 @@ pub enum Command {
     },
     /// Duplicate a jig via reflink copy
     Fork {
+        #[arg(add = ArgValueCompleter::new(complete_jig_name))]
         existing: String,
         new_name: String,
         #[arg(long)]
@@ -48,6 +52,7 @@ pub enum Command {
     },
     /// Permanently delete a jig
     Destroy {
+        #[arg(add = ArgValueCompleter::new(complete_jig_name))]
         name: String,
         #[arg(long)]
         force: bool,
@@ -62,22 +67,32 @@ pub enum Command {
         verbose: bool,
     },
     /// Show detailed jig status
-    Status { name: String },
+    Status {
+        #[arg(add = ArgValueCompleter::new(complete_jig_name))]
+        name: String,
+    },
     /// Attach a VM to a jig
     Attach {
+        #[arg(add = ArgValueCompleter::new(complete_jig_name))]
         jig_name: String,
+        #[arg(add = ArgValueCompleter::new(complete_vm_name))]
         vm_name: String,
     },
     /// Detach VM from a jig
     Detach {
+        #[arg(add = ArgValueCompleter::new(complete_jig_name))]
         jig_name: String,
-        #[arg(long)]
+        #[arg(long, add = ArgValueCompleter::new(complete_vm_name))]
         vm: Option<String>,
     },
     /// Shelve a jig (clear ephemeral data)
-    Shelve { name: String },
+    Shelve {
+        #[arg(add = ArgValueCompleter::new(complete_jig_name))]
+        name: String,
+    },
     /// Rebase workspace changes into source repo
     Merge {
+        #[arg(add = ArgValueCompleter::new(complete_jig_name))]
         name: String,
         #[arg(long)]
         repo: Option<String>,
@@ -90,6 +105,7 @@ pub enum Command {
     },
     /// Pull upstream changes into jig repo copy
     Sync {
+        #[arg(add = ArgValueCompleter::new(complete_jig_name))]
         name: String,
         #[arg(long)]
         repo: Option<String>,

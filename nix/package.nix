@@ -21,9 +21,12 @@ craneLib.buildPackage (commonArgs // {
   postInstall = ''
     export HOME=$(mktemp -d)
     export JIG_ROOT="$HOME/jigs"
+    # Generate dynamic completion registration scripts.
+    # COMPLETE=<shell> causes CompleteEnv to emit a registration snippet
+    # that tells the shell to call the binary itself for completions.
     installShellCompletion --cmd jig \
-      --bash <($out/bin/jig completions bash) \
-      --zsh  <($out/bin/jig completions zsh) \
-      --fish <($out/bin/jig completions fish)
+      --bash <(COMPLETE=bash $out/bin/jig) \
+      --zsh  <(COMPLETE=zsh  $out/bin/jig) \
+      --fish <(COMPLETE=fish $out/bin/jig)
   '';
 })
