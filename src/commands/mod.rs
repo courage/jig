@@ -170,6 +170,23 @@ pub mod helpers {
         Ok(target.file_name().and_then(|n| n.to_str()).map(String::from))
     }
 
+    /// Run a closure with a temporary git remote, ensuring cleanup even on error.
+    /// The closure receives the remote name and can run git operations against it.
+    pub fn with_temp_remote<T>(
+        repo: &std::path::Path,
+        remote_url: &str,
+        prefix: &str,
+        f: impl FnOnce(&str) -> Result<T, JigError>,
+    ) -> Result<T, JigError> {
+        let remote_name = format!("{prefix}-{}", std::process::id());
+        crate::exec::git::add_remote(repo, &remote_name, remote_url)?;
+        let result = f(&remote_name);
+        if let Err(e) = crate::exec::git::remove_remote(repo, &remote_name) {
+            tracing::warn!(error = %e, "failed to remove temp remote");
+        }
+        result
+    }
+
     /// Resolve which writable repo to use for merge/sync.
     /// If --repo is given, use that. Otherwise auto-select if there's exactly one writable repo.
     pub fn resolve_writable_repo(

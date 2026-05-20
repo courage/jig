@@ -20,8 +20,8 @@ pub enum JigError {
     #[error("Jig \"{name}\" has VM {vm} attached.\nDetach first: jig detach {name}")]
     VmAttached { name: String, vm: String },
 
-    #[error("Jig \"{name}\" has unmerged workspaces: {workspaces}\nTo force destroy: jig destroy {name} --force")]
-    UnmergedWorkspaces { name: String, workspaces: String },
+    #[error("Jig \"{name}\" has unmerged work:\n{detail}\nTo force destroy: jig destroy {name} --force")]
+    UnmergedWork { name: String, detail: String },
 
     // --- VM errors ---
     #[error("VM {vm} is already attached to jig \"{jig}\".\nTo detach: jig detach {jig}\nTo use a different VM: jig attach <jig> <other-vm>")]
@@ -118,7 +118,7 @@ impl JigError {
             JigError::JigExists { .. } => "JigExists",
             JigError::JigNotFound { .. } => "JigNotFound",
             JigError::VmAttached { .. } => "VmAttached",
-            JigError::UnmergedWorkspaces { .. } => "UnmergedWorkspaces",
+            JigError::UnmergedWork { .. } => "UnmergedWork",
             JigError::VmAlreadyAttached { .. } => "VmAlreadyAttached",
             JigError::JigAlreadyHasVm { .. } => "JigAlreadyHasVm",
             JigError::NoVmAttached { .. } => "NoVmAttached",

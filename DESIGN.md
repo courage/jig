@@ -381,15 +381,44 @@ irreversible.
 Steps:
 1. Validate: no VM is attached to this jig (check symlinks). If one is,
    error — detach first.
-2. Check for unmerged workspaces (workspaces containing revisions that have
-   not been merged back to their source repos). If any exist, print a warning
-   listing them and abort unless `--force` is provided.
+2. Check for unmerged work: for each writable repo, compare git branch tips
+   in the jig copy against the source repo. If any commits exist on local
+   branches that are not reachable from the source repo's branches, list them
+   and abort unless `--force` is provided. The check uses the same visibility
+   boundary as merge: only commits reflected in git refs (after
+   `jj git export`) are considered. See "Visibility boundary for destroy" below.
 3. Delete `<jig-root>/data/<jig-name>/`.
 4. Delete `<jig-root>/meta/<jig-name>.toml`.
 
-With `--force`, step 2 warnings are printed but do not prevent deletion.
-Without `--force`, the user must explicitly acknowledge data loss when
-unmerged work exists.
+With `--force`, step 2 is skipped entirely. Without `--force`, the user must
+explicitly acknowledge data loss when unmerged work exists.
+
+### Visibility boundary for destroy
+
+The unmerged-work check uses the same boundary as merge (see "Visibility
+requirement" under merge): only commits reflected in git refs after
+`jj git export` are considered. jj revisions without bookmarks are not
+protected, just as they are not mergeable. This is intentional — the agent
+contract requires bookmarking work for it to be visible outside the VM.
+
+If `jj git export` fails for a repo that has a `.jj/` directory, the destroy
+is blocked (git refs may be stale, making the check unreliable). The user
+can use `--force` to override.
+
+If the source repo no longer exists at its recorded path, the destroy is
+blocked (cannot verify merge status, and the jig may be the only copy of the
+work). The user can use `--force` to override.
+
+The check compares all local branches against all source branches in a single
+`git rev-list --branches --not --remotes=<source>` invocation. This correctly
+handles out-of-band merges (cherry-picks, manual pushes) because it checks
+commit reachability, not tool metadata.
+
+**Rebase caveat**: after a `jig merge` that rebases (non-fast-forward), the
+source repo has rebased copies under new OIDs. The original commits in the jig
+are not ancestors of the copies and will appear as unmerged. Running `jig sync`
+after merge pulls the rebased result back into the jig, resolving this.
+Alternatively, use `--force`.
 
 ## Attaching a VM
 

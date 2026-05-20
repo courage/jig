@@ -6,6 +6,7 @@ use crate::error::JigError;
 use crate::lock::{self, FileLock};
 use crate::types::JigPaths;
 use chrono::Utc;
+use std::path::PathBuf;
 
 struct DestroyOutput {
     name: String,
@@ -35,7 +36,7 @@ pub fn run(
     let _lock = FileLock::try_acquire(&lock_path)?;
 
     // 2. Validate jig exists (under lock)
-    let _meta = helpers::read_meta(&config.root, name)?;
+    let meta = helpers::read_meta(&config.root, name)?;
 
     // 3. Check no VM attached
     if let Some(vm) = helpers::find_vm_for_jig(config, name)? {
@@ -45,26 +46,70 @@ pub fn run(
         });
     }
 
-    // 4. Check for unmerged workspaces (unless --force)
+    // 4. Check for unmerged work (unless --force)
     if !force {
         let paths = JigPaths::new(&config.root, name);
-        if paths.workspaces.exists() {
-            let entries: Vec<_> = std::fs::read_dir(&paths.workspaces)
-                .map_err(|e| JigError::Io {
-                    context: "reading workspaces directory".to_string(),
-                    source: e,
-                })?
-                .filter_map(|e| e.ok())
-                .filter(|e| e.path().is_dir())
-                .map(|e| e.file_name().to_string_lossy().to_string())
-                .collect();
+        let mut unmerged_details = Vec::new();
 
-            if !entries.is_empty() {
-                return Err(JigError::UnmergedWorkspaces {
-                    name: name.to_string(),
-                    workspaces: entries.join(", "),
+        for repo in meta.repos.iter().filter(|r| r.writable) {
+            let jig_repo_path = paths.repos_writable.join(&repo.name);
+            let source_path = PathBuf::from(&repo.source);
+
+            // Export jj bookmarks to git refs so all bookmarked work is visible
+            let is_jj = jig_repo_path.join(".jj").exists();
+            let exported = crate::exec::jj::git_export(&jig_repo_path)?;
+            if is_jj && !exported {
+                return Err(JigError::Command {
+                    context: format!("destroy jig \"{}\"", name),
+                    detail: format!(
+                        "jj git export failed for repo \"{}\"; cannot verify merge status.\n\
+                         Use --force to skip this check.",
+                        repo.name
+                    ),
                 });
             }
+
+            // Source repo must exist to verify merge status
+            if !source_path.exists() {
+                return Err(JigError::Command {
+                    context: format!("destroy jig \"{}\"", name),
+                    detail: format!(
+                        "Source repo for \"{}\" no longer exists at: {}\n\
+                         Cannot verify merge status. Use --force to skip this check.",
+                        repo.name, repo.source
+                    ),
+                });
+            }
+
+            // Fetch source into jig repo as temp remote, then compare branches
+            let unmerged = helpers::with_temp_remote(
+                &jig_repo_path,
+                &source_path.to_string_lossy(),
+                "jig-check",
+                |remote| {
+                    crate::exec::git::fetch_remote(&jig_repo_path, remote)?;
+                    crate::exec::git::log_local_only(&jig_repo_path, remote)
+                },
+            )?;
+
+            if !unmerged.is_empty() {
+                let count = unmerged.lines().count();
+                let indented: Vec<_> = unmerged.lines().map(|l| format!("    {l}")).collect();
+                unmerged_details.push(format!(
+                    "  repo \"{}\" ({} commit{}):\n{}",
+                    repo.name,
+                    count,
+                    if count == 1 { "" } else { "s" },
+                    indented.join("\n"),
+                ));
+            }
+        }
+
+        if !unmerged_details.is_empty() {
+            return Err(JigError::UnmergedWork {
+                name: name.to_string(),
+                detail: unmerged_details.join("\n"),
+            });
         }
     }
 

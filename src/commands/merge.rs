@@ -86,29 +86,13 @@ pub fn run(
         tracing::info!(jig = name, repo = %repo.name, "exported jj bookmarks to git");
     }
 
-    // 7. Set up temp remote in source repo
-    let temp_remote = format!("jig-merge-{}-{}", name, std::process::id());
-
-    crate::exec::git::add_remote(
+    // 7. Set up temp remote in source repo, run merge, clean up
+    let summary = helpers::with_temp_remote(
         &source_path,
-        &temp_remote,
         &jig_repo_path.to_string_lossy(),
+        &format!("jig-merge-{name}"),
+        |remote| do_merge(&source_path, remote, branch, dry_run),
     )?;
-
-    // Ensure we clean up the remote even on error
-    let result = do_merge(
-        &source_path,
-        &temp_remote,
-        branch,
-        dry_run,
-    );
-
-    // Always remove temp remote
-    if let Err(e) = crate::exec::git::remove_remote(&source_path, &temp_remote) {
-        tracing::warn!(error = %e, "failed to remove temp remote");
-    }
-
-    let summary = result?;
 
     // Update metadata
     if !dry_run {

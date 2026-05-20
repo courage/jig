@@ -61,39 +61,28 @@ pub fn run(
     })?;
     let _jig_lock = FileLock::try_acquire_shared(&jig_lock_path)?;
 
-    // 5. Add temp remote to jig copy and fetch
+    // 5. Add temp remote to jig copy, fetch, and update branch
     let paths = JigPaths::new(&config.root, name);
     let jig_repo_path = paths.repos_writable.join(&repo.name);
-    let temp_remote = format!("jig-sync-{}", std::process::id());
 
-    crate::exec::git::add_remote(
+    let fetched_oid = helpers::with_temp_remote(
         &jig_repo_path,
-        &temp_remote,
         &source_path.to_string_lossy(),
-    )?;
+        "jig-sync",
+        |remote| {
+            crate::exec::git::fetch_remote(&jig_repo_path, remote)?;
 
-    // Fetch, then update the local branch ref before removing the remote.
-    // The remote tracking refs (refs/remotes/<temp>/...) are deleted when the
-    // remote is removed, so we must resolve and persist the branch first.
-    let update_result = crate::exec::git::fetch_remote(&jig_repo_path, &temp_remote)
-        .and_then(|()| {
-            let remote_ref = format!("{temp_remote}/{branch}");
+            let remote_ref = format!("{remote}/{branch}");
             let fetched_oid = crate::exec::git::rev_parse(&jig_repo_path, &remote_ref)
                 .or_else(|_| crate::exec::git::rev_parse(&jig_repo_path, "FETCH_HEAD"))?;
 
-            // Step 5 (DESIGN.md): update local branch to match source
+            // Update local branch to match source
             let local_ref = format!("refs/heads/{branch}");
             crate::exec::git::update_ref(&jig_repo_path, &local_ref, &fetched_oid)?;
 
             Ok(fetched_oid)
-        });
-
-    // Always clean up remote
-    if let Err(e) = crate::exec::git::remove_remote(&jig_repo_path, &temp_remote) {
-        tracing::warn!(error = %e, "failed to remove temp remote");
-    }
-
-    let fetched_oid = update_result?;
+        },
+    )?;
 
     // If this is a jj-colocated repo, import the updated git refs so jj
     // sees the new commits immediately (without waiting for the next jj op).

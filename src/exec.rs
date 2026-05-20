@@ -150,6 +150,18 @@ pub mod git {
     pub fn update_ref(repo: &Path, refname: &str, new_oid: &str) -> Result<(), JigError> {
         run("git", &["update-ref", refname, new_oid], Some(repo)).map(|_| ())
     }
+
+    /// List commits reachable from local branches but not from a specific remote's branches.
+    /// Empty string means all local work is reachable from the remote (i.e., merged).
+    pub fn log_local_only(repo: &Path, exclude_remote: &str) -> Result<String, JigError> {
+        let not_remotes = format!("--remotes={}", exclude_remote);
+        let result = run_unchecked(
+            "git",
+            &["log", "--oneline", "--branches", "--not", &not_remotes],
+            Some(repo),
+        )?;
+        Ok(String::from_utf8_lossy(&result.stdout).trim().to_string())
+    }
 }
 
 pub mod jj {
