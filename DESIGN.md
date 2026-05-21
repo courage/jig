@@ -686,14 +686,55 @@ and composition with other tools from day one.
   (`/var/lib/jig-mounts/<vm-name>`) declared in the immutable NixOS config.
   The jig tool manages this path as a symlink. This avoids rebuilding NixOS
   configuration on every jig swap.
-- **Concurrency**: The CLI must handle concurrent access safely. Use
-  `flock` on `meta/<jig-name>.toml` to prevent races on single-jig
-  state transitions (e.g., two concurrent `jig shelve` calls on the same
-  jig). Use a separate global lock file (`<jig-root>/.lock`) for
-  attach/detach operations, which must enforce cross-jig invariants (a VM
-  may serve only one jig at a time). The global lock is held only for the
-  duration of the attach/detach sequence. `flock` releases automatically on
-  process death, so no stale lock cleanup is needed.
+- **Concurrency**: The CLI must handle concurrent access safely. Three
+  lock levels are used, and must be acquired in this order to prevent
+  deadlocks:
+
+  1. **Global lock** (`<jig-root>/.lock`) — serializes all operations that
+     read or write VM attachment state (symlinks in `mount_dir`). This
+     includes `attach`, `detach`, `shelve`, and `destroy`. The global lock
+     is held for the duration of the operation.
+  2. **Per-jig lock** (`<jig-root>/meta/<name>.lock`) — prevents concurrent
+     mutations to a single jig's metadata and data. Acquired by all
+     state-mutating commands after the global lock.
+  3. **Source repo lock** (`<source>/.git/jig-merge.lock`) — prevents
+     concurrent `jig merge` operations from racing on the rebase step in
+     the same source repository.
+
+  Read-only commands (`list`, `status`, `doctor`) do not acquire locks.
+
+  All locks use `flock(2)` with non-blocking acquisition. If a lock is
+  already held, the command fails immediately with exit code 2 and a
+  message identifying the contended lock. `flock` releases automatically
+  on process exit or crash, so no stale lock cleanup is needed. Lock files
+  are stored separately from metadata (`.lock` suffix) so a corrupt or
+  missing lock file never prevents reading metadata.
+
+  **Crash safety**: State-mutating operations write an intent log file
+  before beginning and clear it on completion. If the process crashes
+  mid-operation, the stale intent is detected on the next invocation and
+  the partial state is rolled back. Intent files are per-operation
+  (`.intent.<tag>.<pid>`) so concurrent operations do not clobber each
+  other's recovery records. Intent recovery acquires appropriate locks
+  before mutating state; if locks are contended, recovery is deferred to
+  the next clean startup.
+
+  **Signal handling**: Ctrl-C sets an atomic flag checked between major
+  operation steps (cooperative cancellation). The operation returns an
+  error, locks are released normally via drop, and the intent file is
+  left for recovery on next startup. A second Ctrl-C aborts immediately
+  with no cleanup. Exit code on interruption is 130 (128 + SIGINT).
+
+  **Symlink validation**: Functions that read VM attachment state from
+  symlinks in `mount_dir` validate that targets are absolute paths
+  inside `<jig-root>/data/`. Stray or external symlinks are logged and
+  ignored.
+
+  **Filesystem safety**: Metadata writes use atomic write-to-temp-then-
+  rename with fsync, so a crash never leaves a truncated TOML file.
+  Symlink replacement uses the same temp-then-rename pattern. Directory
+  cleanup (`clear_directory`) does not follow symlinks when removing
+  entries, preventing accidental deletion of external data.
 - **Repo cache**: Bare git clones cached at `<jig-root>/.cache/repos/`,
   keyed by a hash of the source URL. Cache entries are shared across jigs
   and not automatically deleted. To reclaim space, the user can manually

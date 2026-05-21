@@ -105,6 +105,7 @@ pub fn run_with_vm_manager(
 
     // 7. Stop VM (idempotent if already stopped)
     let _ = vm_mgr.stop(vm_name);
+    crate::check_interrupted()?;
 
     // 8. Create symlink
     let paths = JigPaths::new(&config.root, jig_name);
@@ -124,6 +125,7 @@ pub fn run_with_vm_manager(
 
     // 9. Clear ephemeral contents
     crate::fs::clear_directory(&paths.ephemeral)?;
+    crate::check_interrupted()?;
 
     // 10. Start VM
     if let Err(e) = vm_mgr.start(vm_name) {

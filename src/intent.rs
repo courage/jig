@@ -186,6 +186,18 @@ pub fn recover(
     Ok(())
 }
 
+impl Operation {
+    /// Return the jig name associated with this operation (for lock acquisition).
+    pub fn jig_name(&self) -> &str {
+        match self {
+            Operation::Attach { jig, .. } => jig,
+            Operation::Detach { jig, .. } => jig,
+            Operation::Create { jig } => jig,
+            Operation::Destroy { jig } => jig,
+        }
+    }
+}
+
 fn intent_filename(op: &Operation, pid: u32) -> String {
     let tag = match op {
         Operation::Attach { jig, vm, .. } => format!("attach-{jig}-{vm}"),
@@ -263,6 +275,43 @@ mod tests {
         let fake_path = dir.path().join(".intent.create-foo.12345");
         // Should not error when intent file doesn't exist
         clear_intent(&fake_path).unwrap();
+    }
+
+    #[test]
+    fn test_jig_name_all_variants() {
+        let cases = vec![
+            (
+                Operation::Attach {
+                    jig: "j1".to_string(),
+                    vm: "vm-1".to_string(),
+                    phase: AttachPhase::SymlinkUpdated,
+                },
+                "j1",
+            ),
+            (
+                Operation::Detach {
+                    jig: "j2".to_string(),
+                    vm: "vm-2".to_string(),
+                    phase: DetachPhase::VmStopped,
+                },
+                "j2",
+            ),
+            (
+                Operation::Create {
+                    jig: "j3".to_string(),
+                },
+                "j3",
+            ),
+            (
+                Operation::Destroy {
+                    jig: "j4".to_string(),
+                },
+                "j4",
+            ),
+        ];
+        for (op, expected) in cases {
+            assert_eq!(op.jig_name(), expected);
+        }
     }
 
     #[test]

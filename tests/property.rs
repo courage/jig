@@ -312,6 +312,70 @@ proptest! {
         );
     }
 
+    // ========================================================================
+    // scan_vm_attachments: only returns jig names from valid targets
+    // ========================================================================
+
+    #[test]
+    fn scan_vm_attachments_only_returns_valid_targets(
+        target_kind in prop_oneof![
+            // Valid: absolute path inside data/
+            Just("valid"),
+            // Invalid: absolute path outside data/
+            Just("outside"),
+            // Invalid: relative path
+            Just("relative"),
+        ],
+        jig_name in "[a-zA-Z][a-zA-Z0-9_-]{0,9}",
+        vm_name in "[a-zA-Z][a-zA-Z0-9_-]{0,9}",
+    ) {
+        use jig::commands::helpers::scan_vm_attachments;
+        use jig::config::Config;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir_all(&mount).unwrap();
+
+        let config = Config {
+            root: root.clone(),
+            mount_dir: mount.clone(),
+        };
+
+        let target = match &*target_kind {
+            "valid" => {
+                let t = root.join("data").join(&jig_name);
+                std::fs::create_dir_all(&t).unwrap();
+                t
+            }
+            "outside" => std::path::PathBuf::from("/tmp/not-jig-data").join(&jig_name),
+            "relative" => std::path::PathBuf::from("../data").join(&jig_name),
+            _ => unreachable!(),
+        };
+
+        let link = mount.join(&vm_name);
+        // Symlink may fail if names collide; just skip in that case
+        if std::os::unix::fs::symlink(&target, &link).is_err() {
+            return Ok(());
+        }
+
+        let map = scan_vm_attachments(&config).unwrap();
+
+        if target_kind == "valid" {
+            prop_assert!(
+                map.get(&jig_name).is_some(),
+                "valid target should be included"
+            );
+        } else {
+            prop_assert!(
+                map.is_empty(),
+                "invalid target {:?} should not appear in results, got {:?}",
+                target, map
+            );
+        }
+    }
+
     /// Absolute paths should pass through tilde expansion unchanged.
     #[test]
     fn absolute_path_unmodified(

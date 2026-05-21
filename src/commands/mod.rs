@@ -113,11 +113,15 @@ pub mod helpers {
     }
 
     /// Scan mount_dir symlinks to build a jig→vm mapping.
+    ///
+    /// Only trusts symlinks whose targets are absolute paths inside
+    /// `<root>/data/`. Stray or external symlinks are logged and ignored.
     pub fn scan_vm_attachments(config: &Config) -> Result<HashMap<String, String>, JigError> {
         let mut map = HashMap::new(); // jig data dir basename → vm name
         if !config.mount_dir.exists() {
             return Ok(map);
         }
+        let data_prefix = config.root.join("data");
         let entries = std::fs::read_dir(&config.mount_dir).map_err(|e| JigError::Io {
             context: format!("reading mount directory {}", config.mount_dir.display()),
             source: e,
@@ -128,14 +132,25 @@ pub mod helpers {
                 source: e,
             })?;
             let path = entry.path();
-            if path.is_symlink() {
-                if let Ok(target) = std::fs::read_link(&path) {
-                    // target should be something like <root>/data/<jig-name>
-                    if let Some(jig_name) = target.file_name().and_then(|n| n.to_str()) {
-                        if let Some(vm_name) = path.file_name().and_then(|n| n.to_str()) {
-                            map.insert(jig_name.to_string(), vm_name.to_string());
-                        }
-                    }
+            if !path.is_symlink() {
+                continue;
+            }
+            let target = match std::fs::read_link(&path) {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            // Only accept absolute targets inside our data directory
+            if !target.is_absolute() || !target.starts_with(&data_prefix) {
+                tracing::warn!(
+                    link = %path.display(),
+                    target = %target.display(),
+                    "ignoring mount symlink with target outside jig data directory"
+                );
+                continue;
+            }
+            if let Some(jig_name) = target.file_name().and_then(|n| n.to_str()) {
+                if let Some(vm_name) = path.file_name().and_then(|n| n.to_str()) {
+                    map.insert(jig_name.to_string(), vm_name.to_string());
                 }
             }
         }
@@ -401,6 +416,40 @@ pub mod helpers {
                 find_jig_for_vm(&config, "vm-1").unwrap(),
                 Some("jig-a".to_string())
             );
+        }
+
+        #[test]
+        fn test_scan_vm_attachments_ignores_invalid_targets() {
+            let dir = TempDir::new().unwrap();
+            let root = dir.path();
+            let mount = dir.path().join("mount");
+            std::fs::create_dir_all(&mount).unwrap();
+
+            let config = Config {
+                root: root.to_owned(),
+                mount_dir: mount.clone(),
+            };
+
+            // Valid symlink: mount/vm-1 -> root/data/jig-a (absolute, inside data/)
+            let data_dir = root.join("data/jig-a");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            std::os::unix::fs::symlink(&data_dir, mount.join("vm-1")).unwrap();
+
+            // Invalid: target outside data dir
+            std::os::unix::fs::symlink("/tmp/random/foo", mount.join("vm-2")).unwrap();
+
+            // Invalid: relative target
+            std::os::unix::fs::symlink("../data/jig-b", mount.join("vm-3")).unwrap();
+
+            // Invalid: dangling symlink (absolute but outside data/)
+            std::os::unix::fs::symlink("/nonexistent/path", mount.join("vm-4")).unwrap();
+
+            // Not a symlink (regular file, should be ignored)
+            std::fs::write(mount.join("not-a-link"), "").unwrap();
+
+            let map = scan_vm_attachments(&config).unwrap();
+            assert_eq!(map.len(), 1);
+            assert_eq!(map.get("jig-a"), Some(&"vm-1".to_string()));
         }
 
         #[test]

@@ -31,14 +31,18 @@ pub fn run(
     force: bool,
     format: &OutputFormat,
 ) -> Result<(), JigError> {
-    // 1. Acquire exclusive lock first (avoid TOCTOU: read-then-lock race)
+    // 1. Acquire global lock (protects symlink state read by find_vm_for_jig)
+    let global_lock_path = lock::global_lock_path(&config.root);
+    let _global_lock = FileLock::try_acquire(&global_lock_path)?;
+
+    // 2. Acquire per-jig lock (prevents concurrent mutations to this jig)
     let lock_path = lock::jig_lock_path(&config.root, name);
     let _lock = FileLock::try_acquire(&lock_path)?;
 
-    // 2. Validate jig exists (under lock)
+    // 3. Validate jig exists (under both locks)
     let meta = helpers::read_meta(&config.root, name)?;
 
-    // 3. Check no VM attached
+    // 4. Check no VM attached
     if let Some(vm) = helpers::find_vm_for_jig(config, name)? {
         return Err(JigError::VmAttached {
             name: name.to_string(),
@@ -46,7 +50,7 @@ pub fn run(
         });
     }
 
-    // 4. Check for unmerged work (unless --force)
+    // 5. Check for unmerged work (unless --force)
     if !force {
         let paths = JigPaths::new(&config.root, name);
         let mut unmerged_details = Vec::new();
@@ -113,7 +117,7 @@ pub fn run(
         }
     }
 
-    // 5. Write intent
+    // 6. Write intent
     let intent_path = crate::intent::write_intent(
         &config.root,
         &crate::intent::IntentLog {
@@ -125,7 +129,7 @@ pub fn run(
         },
     )?;
 
-    // 6. Remove data and metadata
+    // 7. Remove data and metadata
     let paths = JigPaths::new(&config.root, name);
     if paths.data_dir.exists() {
         std::fs::remove_dir_all(&paths.data_dir).map_err(|e| JigError::Io {
@@ -139,9 +143,6 @@ pub fn run(
             source: e,
         })?;
     }
-
-    // Clean up lock file
-    let _ = std::fs::remove_file(&lock_path);
 
     crate::intent::clear_intent(&intent_path)?;
     tracing::info!(jig = name, "jig destroyed");

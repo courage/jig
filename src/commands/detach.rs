@@ -86,6 +86,7 @@ pub fn run_with_vm_manager(
 
     // 6. Stop VM
     vm_mgr.stop(&vm_name)?;
+    crate::check_interrupted()?;
 
     // 7. Remove symlink (validate target matches expected jig data dir first)
     let link_path = config.mount_dir.join(&vm_name);

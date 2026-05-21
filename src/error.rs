@@ -103,12 +103,17 @@ pub enum JigError {
 
     #[error("Lock file {path} has wrong permissions (owned by another user).\nFix with: jig doctor --fix")]
     LockPermission { path: PathBuf },
+
+    // --- Signal errors ---
+    #[error("Operation interrupted by Ctrl-C")]
+    Interrupted,
 }
 
 impl JigError {
     pub fn exit_code(&self) -> i32 {
         match self {
             JigError::LockContention { .. } | JigError::LockPermission { .. } => EXIT_LOCK,
+            JigError::Interrupted => 130,
             _ => EXIT_ERROR,
         }
     }
@@ -137,6 +142,7 @@ impl JigError {
             JigError::InvalidRepoSpec(_) => "InvalidRepoSpec",
             JigError::LockContention { .. } => "LockContention",
             JigError::LockPermission { .. } => "LockPermission",
+            JigError::Interrupted => "Interrupted",
         }
     }
 
@@ -159,5 +165,20 @@ impl JigError {
                 eprintln!("{json}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_interrupted_exit_code_is_130() {
+        assert_eq!(JigError::Interrupted.exit_code(), 130);
+    }
+
+    #[test]
+    fn test_interrupted_error_kind() {
+        assert_eq!(JigError::Interrupted.error_kind(), "Interrupted");
     }
 }

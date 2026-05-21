@@ -3,6 +3,7 @@ use jig::commands;
 use jig::config;
 use jig::error::{self, EXIT_ERROR, EXIT_OK};
 use jig::intent;
+use jig::lock::{self, FileLock};
 use jig::logging;
 
 use clap::{CommandFactory, Parser};
@@ -27,32 +28,69 @@ fn main() {
         std::process::exit(EXIT_ERROR);
     }
 
-    // Check for stale intent logs and recover
+    // Check for stale intent logs and recover (under locks)
     match intent::check_stale_intents(&config.root) {
-        Ok(stale) => {
-            for (path, intent_log) in &stale {
-                tracing::warn!(
-                    path = %path.display(),
-                    "Found stale intent log from crashed operation, recovering..."
-                );
-                if let Err(e) = intent::recover(&config.root, &config, path, intent_log) {
-                    tracing::error!(error = %e, "Failed to recover from stale intent");
+        Ok(stale) if !stale.is_empty() => {
+            // Acquire global lock (non-blocking). If contended, skip recovery —
+            // another process is running and will either complete or leave its
+            // own intent for the next startup.
+            let global_lock_path = lock::global_lock_path(&config.root);
+            match FileLock::try_acquire(&global_lock_path) {
+                Ok(_glock) => {
+                    for (path, intent_log) in &stale {
+                        let jig_name = intent_log.operation.jig_name();
+
+                        // For Destroy recovery, skip per-jig lock (the jig may
+                        // not exist, and global lock is sufficient for file deletion).
+                        let needs_jig_lock = !matches!(
+                            intent_log.operation,
+                            intent::Operation::Destroy { .. }
+                        );
+
+                        let _jig_lock = if needs_jig_lock {
+                            let jig_lock_path =
+                                lock::jig_lock_path(&config.root, jig_name);
+                            match FileLock::try_acquire(&jig_lock_path) {
+                                Ok(lk) => Some(lk),
+                                Err(_) => {
+                                    tracing::debug!(
+                                        jig = jig_name,
+                                        "skipping recovery for locked jig"
+                                    );
+                                    continue;
+                                }
+                            }
+                        } else {
+                            None
+                        };
+
+                        tracing::warn!(
+                            path = %path.display(),
+                            "Recovering stale intent from crashed operation"
+                        );
+                        if let Err(e) =
+                            intent::recover(&config.root, &config, path, intent_log)
+                        {
+                            tracing::error!(error = %e, "Failed to recover stale intent");
+                        }
+                    }
+                }
+                Err(_) => {
+                    tracing::debug!("global lock contended, deferring intent recovery");
                 }
             }
         }
+        Ok(_) => {} // no stale intents
         Err(e) => {
             tracing::warn!(error = %e, "Failed to check stale intent logs");
         }
     }
 
-    // Register Ctrl-C handler — only set a flag and exit.
-    // Stale intent recovery already runs at startup, so it is sufficient
-    // for recovery without doing file I/O from signal context.
-    if let Err(e) = ctrlc::set_handler(move || {
-        std::process::exit(130); // 128 + SIGINT
-    }) {
-        tracing::warn!(error = %e, "Failed to set Ctrl-C handler");
-    }
+    // Register Ctrl-C handler — sets an atomic flag for cooperative cancellation.
+    // First Ctrl-C: set flag, checked between operation steps via check_interrupted().
+    // Second Ctrl-C: abort immediately (no cleanup, no destructors).
+    // Stale intent recovery on next startup handles any partial state left behind.
+    jig::install_signal_handler();
 
     let result = match cli.command {
         Command::Create {

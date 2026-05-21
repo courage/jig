@@ -115,7 +115,10 @@ pub fn run(
     })?;
 
     // 6. Clone repos
-    for repo in &repos {
+    for (i, repo) in repos.iter().enumerate() {
+        if i > 0 {
+            crate::check_interrupted()?;
+        }
         let dest = if repo.writable {
             paths.repos_writable.join(&repo.name)
         } else {
