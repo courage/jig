@@ -28,10 +28,6 @@ Read `DESIGN.md` before making changes. It specifies the on-disk layout, lifecyc
 - Integration tests (`tests/integration.rs`) exercise the CLI end-to-end via `assert_cmd`.
 - Tests must be hermetic: never rely on host environment (global gitconfig, HOME, network). Use `-c user.email=... -c user.name=...` flags or local repo config when tests need a git identity. Assert that subprocesses succeed rather than silently ignoring failures.
 
-## Expert review personas
-
-The `code-review/` and `reviews/` directories contain feedback written from the perspective of expert practitioners (e.g. Cantrill on systems design, Tolnay on Rust idioms, MacIver on property testing). Consult these when making design decisions in their areas of expertise.
-
 ## Code style
 
 - `jj` (Jujutsu) is used for version control alongside git.
