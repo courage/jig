@@ -30,14 +30,12 @@ pub struct JigInfo {
 #[serde(rename_all = "lowercase")]
 pub enum JigState {
     Active,
-    Shelved,
 }
 
 impl std::fmt::Display for JigState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             JigState::Active => write!(f, "active"),
-            JigState::Shelved => write!(f, "shelved"),
         }
     }
 }
@@ -68,7 +66,6 @@ pub struct JigPaths {
     pub repos_readonly: PathBuf,
     pub artifacts: PathBuf,
     pub workspaces: PathBuf,
-    pub ephemeral: PathBuf,
     pub prompt: PathBuf,
 }
 
@@ -82,7 +79,6 @@ impl JigPaths {
             repos_readonly: data_dir.join("repos").join("readonly"),
             artifacts: data_dir.join("artifacts"),
             workspaces: data_dir.join("workspaces"),
-            ephemeral: data_dir.join("ephemeral"),
             prompt: data_dir.join("prompt.md"),
             data_dir,
         }
@@ -94,7 +90,6 @@ impl JigPaths {
         std::fs::create_dir_all(&self.repos_readonly)?;
         std::fs::create_dir_all(&self.artifacts)?;
         std::fs::create_dir_all(&self.workspaces)?;
-        std::fs::create_dir_all(&self.ephemeral)?;
         Ok(())
     }
 }
@@ -329,10 +324,6 @@ mod tests {
         assert_eq!(
             paths.repos_readonly,
             PathBuf::from("/tmp/jigs/data/test/repos/readonly")
-        );
-        assert_eq!(
-            paths.ephemeral,
-            PathBuf::from("/tmp/jigs/data/test/ephemeral")
         );
     }
 

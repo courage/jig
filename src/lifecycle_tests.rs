@@ -8,7 +8,7 @@ use crate::commands;
 use crate::config::Config;
 use crate::exec::test_support::TestVmManager;
 use crate::intent;
-use crate::types::{JigPaths, JigState};
+use crate::types::JigPaths;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -19,8 +19,8 @@ use tempfile::TempDir;
 
 #[derive(Debug, Clone)]
 struct Model {
-    /// Known jigs and their expected states.
-    jigs: HashMap<String, JigState>,
+    /// Known jigs.
+    jigs: HashSet<String>,
     /// VM → jig attachments.
     vm_to_jig: HashMap<String, String>,
 }
@@ -28,13 +28,13 @@ struct Model {
 impl Model {
     fn new() -> Self {
         Model {
-            jigs: HashMap::new(),
+            jigs: HashSet::new(),
             vm_to_jig: HashMap::new(),
         }
     }
 
     fn jig_exists(&self, name: &str) -> bool {
-        self.jigs.contains_key(name)
+        self.jigs.contains(name)
     }
 
     fn vm_attached_to(&self, jig: &str) -> Option<&String> {
@@ -130,7 +130,6 @@ fn create_fixture_repo(dir: &std::path::Path) -> PathBuf {
 enum Cmd {
     Create { name: String },
     Destroy { name: String },
-    Shelve { name: String },
     AttachVm { jig: String, vm: String },
     DetachVm { jig: String },
     Fork { source: String, new_name: String },
@@ -147,14 +146,8 @@ fn generate_commands(model: &mut Model, _harness: &TestHarness, rng: &mut impl R
 
     for _ in 0..num_steps {
         // Weight toward commands that have valid preconditions
-        let existing: Vec<_> = model.jigs.keys().cloned().collect();
-        let active: Vec<_> = model
-            .jigs
-            .iter()
-            .filter(|(_, s)| **s == JigState::Active)
-            .map(|(n, _)| n.clone())
-            .collect();
-        let detached_active: Vec<_> = active
+        let existing: Vec<_> = model.jigs.iter().cloned().collect();
+        let detached: Vec<_> = existing
             .iter()
             .filter(|n| model.vm_attached_to(n).is_none())
             .cloned()
@@ -171,7 +164,7 @@ fn generate_commands(model: &mut Model, _harness: &TestHarness, rng: &mut impl R
             .collect();
         let attached: Vec<_> = model
             .jigs
-            .keys()
+            .iter()
             .filter(|n| model.vm_attached_to(n).is_some())
             .cloned()
             .collect();
@@ -184,14 +177,13 @@ fn generate_commands(model: &mut Model, _harness: &TestHarness, rng: &mut impl R
             options.push((Cmd::Create { name }, 3));
         }
 
-        if !detached_active.is_empty() {
-            let name = detached_active[rng.random_range(0..detached_active.len())].clone();
-            options.push((Cmd::Destroy { name: name.clone() }, 1));
-            options.push((Cmd::Shelve { name }, 2));
+        if !detached.is_empty() {
+            let name = detached[rng.random_range(0..detached.len())].clone();
+            options.push((Cmd::Destroy { name }, 1));
         }
 
-        if !detached_active.is_empty() && !free_vms.is_empty() {
-            let jig = detached_active[rng.random_range(0..detached_active.len())].clone();
+        if !detached.is_empty() && !free_vms.is_empty() {
+            let jig = detached[rng.random_range(0..detached.len())].clone();
             let vm = free_vms[rng.random_range(0..free_vms.len())].clone();
             options.push((Cmd::AttachVm { jig, vm }, 3));
         }
@@ -229,18 +221,13 @@ fn generate_commands(model: &mut Model, _harness: &TestHarness, rng: &mut impl R
         // Apply to model
         match &cmd {
             Cmd::Create { name } => {
-                model.jigs.insert(name.clone(), JigState::Active);
+                model.jigs.insert(name.clone());
             }
             Cmd::Destroy { name } => {
                 model.jigs.remove(name);
             }
-            Cmd::Shelve { name } => {
-                model.jigs.insert(name.clone(), JigState::Shelved);
-            }
             Cmd::AttachVm { jig, vm } => {
                 model.vm_to_jig.insert(vm.clone(), jig.clone());
-                // Attach auto-activates shelved jigs
-                model.jigs.insert(jig.clone(), JigState::Active);
             }
             Cmd::DetachVm { jig } => {
                 let vm = model
@@ -249,10 +236,8 @@ fn generate_commands(model: &mut Model, _harness: &TestHarness, rng: &mut impl R
                     .expect("detach requires attachment");
                 model.vm_to_jig.remove(&vm);
             }
-            Cmd::Fork { source, new_name } => {
-                let _state = model.jigs.get(source).copied().unwrap();
-                // Fork always creates an Active jig
-                model.jigs.insert(new_name.clone(), JigState::Active);
+            Cmd::Fork { source: _, new_name } => {
+                model.jigs.insert(new_name.clone());
             }
             Cmd::Doctor => {}
         }
@@ -282,10 +267,6 @@ fn execute_cmd(cmd: &Cmd, harness: &TestHarness) {
         Cmd::Destroy { name } => {
             commands::destroy::run(&harness.config, name, true, &format)
                 .unwrap_or_else(|e| panic!("destroy {name} failed: {e}"));
-        }
-        Cmd::Shelve { name } => {
-            commands::shelve::run(&harness.config, name, &format)
-                .unwrap_or_else(|e| panic!("shelve {name} failed: {e}"));
         }
         Cmd::AttachVm { jig, vm } => {
             commands::attach::run_with_vm_manager(
@@ -328,7 +309,7 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
 
     // Invariant 1: metadata ↔ data consistency
     // Every jig in the model has both a meta file and a data dir.
-    for (name, expected_state) in &model.jigs {
+    for name in &model.jigs {
         let paths = JigPaths::new(root, name);
         assert!(
             paths.meta_file.exists(),
@@ -337,15 +318,6 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
         assert!(
             paths.data_dir.is_dir(),
             "step {step} ({cmd:?}): data dir missing for jig {name}"
-        );
-
-        // Check state matches
-        let meta = commands::helpers::read_meta(root, name)
-            .unwrap_or_else(|e| panic!("step {step}: read_meta({name}) failed: {e}"));
-        assert_eq!(
-            meta.jig.state, *expected_state,
-            "step {step} ({cmd:?}): state mismatch for jig {name}: expected {expected_state:?}, got {:?}",
-            meta.jig.state
         );
     }
 
@@ -414,27 +386,16 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
         }
     }
 
-    // Invariant 4: shelved-implies-detached
-    for (name, state) in &model.jigs {
-        if *state == JigState::Shelved {
-            assert!(
-                model.vm_attached_to(name).is_none(),
-                "step {step} ({cmd:?}): shelved jig {name} has VM attached"
-            );
-        }
-    }
-
-    // Invariant 5: directory structure completeness
-    for name in model.jigs.keys() {
+    // Invariant 4: directory structure completeness
+    for name in &model.jigs {
         let paths = JigPaths::new(root, name);
         assert!(paths.repos_writable.is_dir(), "step {step}: missing repos/writable for {name}");
         assert!(paths.repos_readonly.is_dir(), "step {step}: missing repos/readonly for {name}");
         assert!(paths.artifacts.is_dir(), "step {step}: missing artifacts for {name}");
         assert!(paths.workspaces.is_dir(), "step {step}: missing workspaces for {name}");
-        assert!(paths.ephemeral.is_dir(), "step {step}: missing ephemeral for {name}");
     }
 
-    // Invariant 6: no stale intent logs
+    // Invariant 5: no stale intent logs
     let stale = intent::check_stale_intents(root).unwrap();
     assert!(
         stale.is_empty(),
@@ -469,17 +430,13 @@ fn lifecycle_state_machine_deterministic() {
             // Update model after execution
             match cmd {
                 Cmd::Create { name } => {
-                    model.jigs.insert(name.clone(), JigState::Active);
+                    model.jigs.insert(name.clone());
                 }
                 Cmd::Destroy { name } => {
                     model.jigs.remove(name);
                 }
-                Cmd::Shelve { name } => {
-                    model.jigs.insert(name.clone(), JigState::Shelved);
-                }
                 Cmd::AttachVm { jig, vm } => {
                     model.vm_to_jig.insert(vm.clone(), jig.clone());
-                    model.jigs.insert(jig.clone(), JigState::Active);
                 }
                 Cmd::DetachVm { jig } => {
                     let vm = model
@@ -491,7 +448,7 @@ fn lifecycle_state_machine_deterministic() {
                     model.vm_to_jig.remove(&vm);
                 }
                 Cmd::Fork { source: _, new_name } => {
-                    model.jigs.insert(new_name.clone(), JigState::Active);
+                    model.jigs.insert(new_name.clone());
                 }
                 Cmd::Doctor => {}
             }
@@ -553,9 +510,8 @@ fn attach_detach_roundtrip() {
     )
     .unwrap();
 
-    // Record pre-attach state
-    let pre_meta = commands::helpers::read_meta(&harness.config.root, "roundtrip").unwrap();
-    assert_eq!(pre_meta.jig.state, JigState::Active);
+    // Verify jig exists before attach
+    let _pre_meta = commands::helpers::read_meta(&harness.config.root, "roundtrip").unwrap();
 
     // Attach
     commands::attach::run_with_vm_manager(
@@ -583,10 +539,6 @@ fn attach_detach_roundtrip() {
 
     // Verify detached
     assert!(!link.exists());
-
-    // State should still be active
-    let post_meta = commands::helpers::read_meta(&harness.config.root, "roundtrip").unwrap();
-    assert_eq!(post_meta.jig.state, JigState::Active);
 
     // No stale intents
     let stale = intent::check_stale_intents(&harness.config.root).unwrap();
@@ -629,7 +581,7 @@ fn fork_independence() {
         child_meta.jig.description.as_deref(),
         Some("the child")
     );
-    assert_eq!(child_meta.jig.state, JigState::Active);
+    assert_eq!(child_meta.jig.state, crate::types::JigState::Active);
 
     // Directory structure is intact
     let paths = JigPaths::new(&harness.config.root, "child");
@@ -653,7 +605,7 @@ fn doctor_detects_all_corruption_types() {
         jig: crate::types::JigInfo {
             name: "orphan-meta".to_string(),
             description: None,
-            state: JigState::Active,
+            state: crate::types::JigState::Active,
             created: chrono::Utc::now(),
             last_active: None,
             last_merged: None,

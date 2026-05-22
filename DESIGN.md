@@ -67,7 +67,6 @@ never mounted into a VM and cannot be read or modified by sandboxed agents.
       artifacts/         # output artifacts produced by agents
       workspaces/        # jj workspaces, created dynamically per agent
         <workspace-name>/
-      ephemeral/         # scratch space, cleared on shelve
   .cache/
     repos/               # shared bare clone cache (by URL hash)
 ```
@@ -93,7 +92,7 @@ schema = 1                 # metadata schema version
 [jig]
 name = "my-feature"
 description = "fix auth token refresh bug in session middleware"
-state = "active"           # "active" | "shelved"
+state = "active"
 created = "2026-05-16T..."
 last_active = "2026-05-16T..."   # last time state became active
 last_merged = "2026-05-17T..."   # last successful jig merge (optional)
@@ -141,24 +140,9 @@ stored alongside it as `prompt-followup-<n>.md`.
 
 ## Jig lifecycle
 
-A jig is always in exactly one of two states:
-
-| State    | What is preserved                                        | What is deleted |
-|----------|----------------------------------------------------------|-----------------|
-| active   | repos, workspaces, artifacts, ephemeral, meta, prompt  | nothing         |
-| shelved  | repos, workspaces, artifacts, meta, prompt              | ephemeral/      |
-
-Transitions are manual only, via CLI commands:
-
-```
-active  --[jig shelve]---> shelved
-shelved --[jig attach]---> active  (implicit activation)
-```
-
-A VM may only be attached to an **active** jig. Attaching a VM to a
-shelved jig implicitly activates it first. Shelving or destroying a jig
-that has a VM attached is an error -- detach the VM first. (Attachment is
-determined by checking symlinks, not metadata.)
+A jig is created in the `active` state and remains active until destroyed.
+Destroying a jig that has a VM attached is an error — detach the VM first.
+(Attachment is determined by checking symlinks, not metadata.)
 
 ## VM attachment
 
@@ -200,7 +184,6 @@ The guest does not need to know which jig is attached.
     writable/
   artifacts/
   workspaces/
-  ephemeral/
 ```
 
 No host metadata is visible inside the VM. The entire share is mounted
@@ -243,7 +226,6 @@ for.
 | `/jig/repos/readonly/`   | Reference repos (read-only by convention)   |
 | `/jig/artifacts/`         | Output artifacts the agent produces         |
 | `/jig/workspaces/`        | jj workspaces (one per agent per repo)      |
-| `/jig/ephemeral/`         | Scratch space, cleared on shelve            |
 
 These paths are stable across all jigs. An agent does not need to know
 which jig it is in or which VM it is running on.
@@ -428,7 +410,7 @@ jig attach <jig-name> <vm-name>
 
 Steps:
 1. Acquire the global attach/detach lock (see "Concurrency" below).
-2. Validate: the jig exists. If shelved, activate it.
+2. Validate: the jig exists.
 3. Validate: the VM is not currently attached to a jig (check whether a
    symlink exists at `/var/lib/jig-mounts/<vm-name>` and points to a valid
    jig data directory). If it is attached, error with a message naming the
@@ -640,7 +622,7 @@ Shows detailed status for a single jig:
 - Paths to each writable repo on the host (so the user can run `jj` directly)
 - For each writable repo: list of workspaces with changes, revision count
   beyond initial state, changed files with summary stats (insertions/deletions)
-- Disk usage (repos, artifacts, ephemeral)
+- Disk usage (repos, artifacts)
 
 All progress information is derived from running `jj log` and `jj diff`
 against the jig copy's repos on the host. No cooperation from the agent is
@@ -655,9 +637,8 @@ required — progress is observable as long as the agent commits to the jj repo.
 | `jig destroy <name>`  | Permanently delete a jig and all its data       |
 | `jig list [<filter>]` | List jigs (optional substring filter)          |
 | `jig status <name>`   | Show detailed jig status and repo paths         |
-| `jig attach <b> <vm>` | Attach a VM to a jig (activates if shelved)     |
+| `jig attach <b> <vm>` | Attach a VM to a jig                            |
 | `jig detach <b>`      | Detach VM from a jig                           |
-| `jig shelve <name>`   | Shelve a jig (clears ephemeral/)                |
 | `jig merge <name>`    | Rebase workspace changes into source repo         |
 | `jig sync <name>`     | Pull upstream changes into jig repo copy        |
 
@@ -692,7 +673,7 @@ and composition with other tools from day one.
 
   1. **Global lock** (`<jig-root>/.lock`) — serializes all operations that
      read or write VM attachment state (symlinks in `mount_dir`). This
-     includes `attach`, `detach`, `shelve`, and `destroy`. The global lock
+     includes `attach`, `detach`, and `destroy`. The global lock
      is held for the duration of the operation.
   2. **Per-jig lock** (`<jig-root>/meta/<name>.lock`) — prevents concurrent
      mutations to a single jig's metadata and data. Acquired by all
@@ -732,9 +713,7 @@ and composition with other tools from day one.
 
   **Filesystem safety**: Metadata writes use atomic write-to-temp-then-
   rename with fsync, so a crash never leaves a truncated TOML file.
-  Symlink replacement uses the same temp-then-rename pattern. Directory
-  cleanup (`clear_directory`) does not follow symlinks when removing
-  entries, preventing accidental deletion of external data.
+  Symlink replacement uses the same temp-then-rename pattern.
 - **Repo cache**: Bare git clones cached at `<jig-root>/.cache/repos/`,
   keyed by a hash of the source URL. Cache entries are shared across jigs
   and not automatically deleted. To reclaim space, the user can manually
@@ -761,16 +740,16 @@ and composition with other tools from day one.
   ```
 
 - **Disk management**: There are no size limits or quotas. `jig status`
-  reports per-jig disk usage. Shelved jigs persist until explicitly
-  destroyed with `jig destroy`. The user is responsible for deciding when
-  to destroy old jigs.
+  reports per-jig disk usage. Jigs persist until explicitly destroyed with
+  `jig destroy`. The user is responsible for deciding when to destroy old
+  jigs.
 
 ## Design alternative considered: three-tool split
 
 A proposal was evaluated to split the monolithic `jig` CLI into three
 independent tools along data-flow boundaries:
 
-1. **jig** (lifecycle): create, fork, destroy, shelve, activate, merge, sync
+1. **jig** (lifecycle): create, fork, destroy, merge, sync
 2. **jig-index** (content inspector): list, status — strictly read-only
 3. **vm-attach** (VM binding): bind, unbind — manages symlinks and systemd
 
@@ -804,22 +783,10 @@ commands already do not acquire locks. Independent evolution and daemon mode
 are speculative future features. The "cannot write, cannot corrupt" property
 is a code organization concern, not a process boundary concern.
 
-**The split creates a new command to solve a problem it introduced.** In the
-monolith, `jig attach` implicitly activates a shelved jig — one command,
-one intent. With the split, vm-attach cannot write metadata, so the user must
-run `jig activate` then `vm-attach bind` — two commands across two binaries
-for the same intent. The alternative (vm-attach shells out to jig) would
-reintroduce the coupling the split was supposed to eliminate.
-
 **Cross-tool locking has a real race condition.** The per-jig lock (held by
 jig during lifecycle operations) and the global lock (held by vm-attach
-during bind/unbind) do not coordinate. This allows `jig shelve` and
-`vm-attach bind` to interleave: vm-attach reads metadata showing
-`state = "active"` before jig writes `state = "shelved"`, resulting in a
-VM attached to a shelved jig — a state the design says should not exist.
-The "lock scopes never overlap, making deadlocks impossible" property is
-precisely the problem: deadlocks are impossible but so is mutual exclusion
-across the two scopes. A monolith can acquire both locks in a defined order.
+during bind/unbind) do not coordinate. A monolith can acquire both locks in
+a defined order; separate binaries cannot.
 
 **Observability fragments across three binaries.** Structured logging (already
 an unresolved item from earlier reviews) becomes harder with three tools
@@ -859,9 +826,6 @@ boundaries in the system that are worth maintaining as internal structure:
   space (what a component will not do) prevents scope creep within each
   module.
 
-- **Explicit activation over implicit.** While not splitting the binary,
-  the discussion confirmed that making state transitions visible is valuable.
-  The current design preserves implicit activation on attach (one command for
-  "give me a VM on this jig") because it is the better UX within a single
-  tool, but the principle of visible state transitions informs error messages
-  and logging.
+- **Visible state transitions.** The discussion confirmed that making
+  state transitions visible is valuable. This principle informs error
+  messages and logging throughout the tool.

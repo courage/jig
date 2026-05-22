@@ -85,11 +85,6 @@ pub enum Command {
         #[arg(long, add = ArgValueCompleter::new(complete_vm_name))]
         vm: Option<String>,
     },
-    /// Shelve a jig (clear ephemeral data)
-    Shelve {
-        #[arg(add = ArgValueCompleter::new(complete_jig_name))]
-        name: String,
-    },
     /// Rebase workspace changes into source repo
     Merge {
         #[arg(add = ArgValueCompleter::new(complete_jig_name))]

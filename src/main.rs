@@ -139,7 +139,6 @@ fn main() {
         Command::Detach { jig_name, vm } => {
             commands::detach::run(&config, &jig_name, vm.as_deref(), &cli.format)
         }
-        Command::Shelve { name } => commands::shelve::run(&config, &name, &cli.format),
         Command::Merge {
             name,
             repo,

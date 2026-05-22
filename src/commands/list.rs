@@ -34,7 +34,7 @@ impl CommandOutput for ListOutput {
             .max()
             .unwrap_or(4)
             .max(4);
-        let max_state = 7; // "shelved" is longest
+        let max_state = 6; // "active" is longest
 
         if self.verbose {
             println!(
@@ -106,11 +106,10 @@ pub fn run(
     // Parse state filter
     let state: Option<JigState> = match state_filter {
         Some("active") => Some(JigState::Active),
-        Some("shelved") => Some(JigState::Shelved),
         Some(other) => {
             return Err(JigError::Command {
                 context: "parsing --state filter".to_string(),
-                detail: format!("Unknown state \"{other}\". Valid values: active, shelved"),
+                detail: format!("Unknown state \"{other}\". Valid values: active"),
             });
         }
         None => None,

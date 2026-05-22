@@ -218,18 +218,6 @@ fn test_doctor_detects_orphaned_data() {
         .stdout(predicate::str::contains("Orphaned data directory"));
 }
 
-#[test]
-fn test_shelve_nonexistent() {
-    let root = TempDir::new().unwrap();
-    let mount = TempDir::new().unwrap();
-
-    jig_cmd(root.path(), mount.path())
-        .args(["shelve", "no-such-jig"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("not found"));
-}
-
 // ============================================================================
 // Happy-path integration tests
 // ============================================================================
@@ -368,53 +356,6 @@ fn test_create_and_destroy() {
 }
 
 #[test]
-fn test_create_and_shelve() {
-    let root = TempDir::new().unwrap();
-    let mount = TempDir::new().unwrap();
-    let fixtures = TempDir::new().unwrap();
-    let repo = create_fixture_repo(fixtures.path());
-
-    let repo_spec = format!("{}:rw", repo.display());
-
-    jig_cmd(root.path(), mount.path())
-        .args(["create", "shelf-jig", "--repo", &repo_spec])
-        .assert()
-        .success();
-
-    // Add ephemeral data to verify it gets cleared
-    let ephemeral_dir = root.path().join("data/shelf-jig/ephemeral");
-    std::fs::write(ephemeral_dir.join("temp-file.txt"), "ephemeral data").unwrap();
-
-    // Shelve
-    jig_cmd(root.path(), mount.path())
-        .args(["shelve", "shelf-jig"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("Shelved jig \"shelf-jig\""));
-
-    // Verify state is shelved (via JSON)
-    let output = jig_cmd(root.path(), mount.path())
-        .args(["--format", "json", "list"])
-        .output()
-        .unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["jigs"][0]["state"], "shelved");
-
-    // Verify ephemeral data cleared
-    let ephemeral_entries: Vec<_> = std::fs::read_dir(&ephemeral_dir)
-        .unwrap()
-        .collect();
-    assert!(ephemeral_entries.is_empty());
-
-    // Shelving again should error
-    jig_cmd(root.path(), mount.path())
-        .args(["shelve", "shelf-jig"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("already shelved"));
-}
-
-#[test]
 fn test_create_and_fork() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
@@ -474,48 +415,6 @@ fn test_create_duplicate_name_errors() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("already exists"));
-}
-
-#[test]
-fn test_list_state_filter() {
-    let root = TempDir::new().unwrap();
-    let mount = TempDir::new().unwrap();
-    let fixtures = TempDir::new().unwrap();
-    let repo = create_fixture_repo(fixtures.path());
-
-    let repo_spec = format!("{}:rw", repo.display());
-
-    // Create two jigs
-    jig_cmd(root.path(), mount.path())
-        .args(["create", "active-jig", "--repo", &repo_spec])
-        .assert()
-        .success();
-    jig_cmd(root.path(), mount.path())
-        .args(["create", "shelved-jig", "--repo", &repo_spec])
-        .assert()
-        .success();
-
-    // Shelve one
-    jig_cmd(root.path(), mount.path())
-        .args(["shelve", "shelved-jig"])
-        .assert()
-        .success();
-
-    // Filter by state=active
-    jig_cmd(root.path(), mount.path())
-        .args(["list", "--state", "active"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("active-jig"))
-        .stdout(predicate::str::contains("shelved-jig").not());
-
-    // Filter by state=shelved
-    jig_cmd(root.path(), mount.path())
-        .args(["list", "--state", "shelved"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("shelved-jig"))
-        .stdout(predicate::str::contains("active-jig").not());
 }
 
 #[test]
@@ -580,41 +479,6 @@ writable = true
         .stdout(predicate::str::contains("Removed orphaned metadata"));
 
     assert!(!root.path().join("meta/orphan.toml").exists());
-}
-
-#[test]
-fn test_full_lifecycle_create_shelve_destroy() {
-    let root = TempDir::new().unwrap();
-    let mount = TempDir::new().unwrap();
-    let fixtures = TempDir::new().unwrap();
-    let repo = create_fixture_repo(fixtures.path());
-
-    let repo_spec = format!("{}:rw", repo.display());
-
-    // Create
-    jig_cmd(root.path(), mount.path())
-        .args(["create", "lifecycle", "--repo", &repo_spec])
-        .assert()
-        .success();
-
-    // Shelve
-    jig_cmd(root.path(), mount.path())
-        .args(["shelve", "lifecycle"])
-        .assert()
-        .success();
-
-    // Destroy (shelved jigs can be destroyed)
-    jig_cmd(root.path(), mount.path())
-        .args(["destroy", "lifecycle", "--force"])
-        .assert()
-        .success();
-
-    // Clean state
-    jig_cmd(root.path(), mount.path())
-        .arg("doctor")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("All clear"));
 }
 
 // ============================================================================
@@ -1009,8 +873,8 @@ fn test_dynamic_completion_across_subcommands() {
         .assert()
         .success();
 
-    // Jig names should complete for status, destroy, shelve, merge, sync
-    for subcmd in &["status", "destroy", "shelve", "merge", "sync"] {
+    // Jig names should complete for status, destroy, merge, sync
+    for subcmd in &["status", "destroy", "merge", "sync"] {
         let completions = complete_bash(root.path(), &["jig", subcmd, ""], 2);
         assert!(
             completions.contains(&"myjig".to_string()),

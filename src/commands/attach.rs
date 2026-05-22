@@ -6,7 +6,7 @@ use crate::error::JigError;
 use crate::exec::VmManager;
 use crate::intent::{AttachPhase, IntentLog, Operation};
 use crate::lock::{self, FileLock};
-use crate::types::{JigPaths, JigState};
+use crate::types::JigPaths;
 use chrono::Utc;
 
 struct AttachOutput {
@@ -60,14 +60,8 @@ pub fn run_with_vm_manager(
     })?;
     let _jig_lock = FileLock::try_acquire(&jig_lock_path)?;
 
-    // 3. Read meta. If shelved, activate.
-    let mut meta = helpers::read_meta(&config.root, jig_name)?;
-    if meta.jig.state == JigState::Shelved {
-        meta.jig.state = JigState::Active;
-        meta.jig.last_active = Some(Utc::now());
-        helpers::write_meta(&config.root, jig_name, &meta)?;
-        tracing::info!(jig = jig_name, "activated shelved jig for attachment");
-    }
+    // 3. Read meta, verify jig exists.
+    let _meta = helpers::read_meta(&config.root, jig_name)?;
 
     // 4. Check VM not attached to another jig
     if let Some(existing_jig) = helpers::find_jig_for_vm(config, vm_name)? {
@@ -123,11 +117,7 @@ pub fn run_with_vm_manager(
     let link_path = config.mount_dir.join(vm_name);
     crate::fs::atomic_symlink(&paths.data_dir, &link_path)?;
 
-    // 9. Clear ephemeral contents
-    crate::fs::clear_directory(&paths.ephemeral)?;
-    crate::check_interrupted()?;
-
-    // 10. Start VM
+    // 9. Start VM
     if let Err(e) = vm_mgr.start(vm_name) {
         // Cleanup: remove symlink
         let _ = std::fs::remove_file(&link_path);
@@ -135,7 +125,7 @@ pub fn run_with_vm_manager(
         return Err(e);
     }
 
-    // 11. Clear intent
+    // 10. Clear intent
     crate::intent::clear_intent(&intent_path)?;
 
     tracing::info!(jig = jig_name, vm = vm_name, "VM attached to jig");
@@ -155,11 +145,10 @@ mod tests {
     use crate::commands::helpers;
     use crate::exec::test_support::TestVmManager;
     use crate::types::{JigInfo, JigMeta, JigPaths, JigState, RepoSpec, CURRENT_SCHEMA};
-    use chrono::Utc;
     use tempfile::TempDir;
 
     /// Set up a jig on disk that attach can operate on.
-    fn setup_jig(root: &std::path::Path, name: &str, state: JigState) {
+    fn setup_jig(root: &std::path::Path, name: &str) {
         let paths = JigPaths::new(root, name);
         paths.create_dirs().unwrap();
         let meta = JigMeta {
@@ -167,9 +156,9 @@ mod tests {
             jig: JigInfo {
                 name: name.to_string(),
                 description: None,
-                state,
-                created: Utc::now(),
-                last_active: Some(Utc::now()),
+                state: JigState::Active,
+                created: chrono::Utc::now(),
+                last_active: Some(chrono::Utc::now()),
                 last_merged: None,
             },
             repos: vec![RepoSpec {
@@ -192,7 +181,7 @@ mod tests {
             root: root.clone(),
             mount_dir: mount.clone(),
         };
-        setup_jig(&root, "test-jig", JigState::Active);
+        setup_jig(&root, "test-jig");
 
         let vm_mgr = TestVmManager::new();
 
@@ -218,34 +207,6 @@ mod tests {
     }
 
     #[test]
-    fn test_attach_activates_shelved_jig() {
-        let dir = TempDir::new().unwrap();
-        let root = dir.path().join("root");
-        let mount = dir.path().join("mount");
-        std::fs::create_dir_all(&root).unwrap();
-
-        let config = crate::config::Config {
-            root: root.clone(),
-            mount_dir: mount.clone(),
-        };
-        setup_jig(&root, "shelved-jig", JigState::Shelved);
-
-        let vm_mgr = TestVmManager::new();
-        run_with_vm_manager(
-            &config,
-            "shelved-jig",
-            "vm-1",
-            &vm_mgr,
-            &OutputFormat::Human,
-        )
-        .unwrap();
-
-        // Verify state changed to Active
-        let meta = helpers::read_meta(&root, "shelved-jig").unwrap();
-        assert_eq!(meta.jig.state, JigState::Active);
-    }
-
-    #[test]
     fn test_attach_vm_already_attached_elsewhere() {
         let dir = TempDir::new().unwrap();
         let root = dir.path().join("root");
@@ -258,8 +219,8 @@ mod tests {
             mount_dir: mount.clone(),
         };
 
-        setup_jig(&root, "jig-a", JigState::Active);
-        setup_jig(&root, "jig-b", JigState::Active);
+        setup_jig(&root, "jig-a");
+        setup_jig(&root, "jig-b");
 
         // Simulate vm-1 already attached to jig-a
         std::os::unix::fs::symlink(root.join("data/jig-a"), mount.join("vm-1")).unwrap();
@@ -285,7 +246,7 @@ mod tests {
             root: root.clone(),
             mount_dir: mount.clone(),
         };
-        setup_jig(&root, "fail-jig", JigState::Active);
+        setup_jig(&root, "fail-jig");
 
         let vm_mgr = TestVmManager::new();
         *vm_mgr.fail_start.borrow_mut() = Some("vm-fail".to_string());

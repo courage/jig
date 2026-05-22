@@ -43,9 +43,6 @@ jig merge my-feature
 
 # Detach the VM so it can be reused elsewhere
 jig detach my-feature
-
-# Shelve the jig (clears scratch space, preserves repos and artifacts)
-jig shelve my-feature
 ```
 
 ### Commands
@@ -59,7 +56,6 @@ jig shelve my-feature
 | `jig status <name>` | Show detailed status for a jig |
 | `jig attach <jig> <vm>` | Attach a VM to a jig |
 | `jig detach <jig>` | Detach a VM from a jig |
-| `jig shelve <name>` | Shelve a jig (clear ephemeral data) |
 | `jig merge <jig>` | Push jig changes back to the source repo |
 | `jig sync <jig>` | Pull upstream changes into the jig's repo copy |
 | `jig doctor [--fix]` | Check for and report inconsistencies |
@@ -109,8 +105,7 @@ When you run `jig attach my-feature vm-1`, jig:
 1. Stops the VM if it's running (idempotent)
 2. Points the symlink `/var/lib/jig-mounts/vm-1` at the jig's data
    directory (atomic swap via temp + rename)
-3. Clears the jig's `ephemeral/` directory
-4. Starts the VM — which boots and mounts the symlink path, now
+3. Starts the VM — which boots and mounts the symlink path, now
    pointing at the new jig
 
 When you run `jig detach my-feature`, jig stops the VM and removes the
@@ -129,7 +124,6 @@ path (e.g. `/jig`):
     readonly/          # Reference repos
   artifacts/           # Output directory
   workspaces/          # jj workspaces
-  ephemeral/           # Scratch space (cleared on shelve)
 ```
 
 The VM configuration is static — it always mounts from the same host

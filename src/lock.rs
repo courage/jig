@@ -2,7 +2,7 @@
 //!
 //! # Lock ordering (acquire in this order to prevent deadlocks)
 //!
-//! 1. **Global lock** (`<root>/.lock`) — serializes VM attach/detach/shelve
+//! 1. **Global lock** (`<root>/.lock`) — serializes VM attach/detach/destroy
 //! 2. **Per-jig lock** (`<root>/meta/<name>.lock`) — per-jig mutations
 //! 3. **Source repo lock** (`<source>/.git/jig-merge.lock`) — merge operations
 //!
