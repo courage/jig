@@ -1,4 +1,4 @@
-{ lib, craneLib, installShellFiles, git }:
+{ lib, craneLib, installShellFiles, git, jujutsu }:
 
 let
   src = craneLib.cleanCargoSource (craneLib.path ./..);
@@ -26,7 +26,11 @@ craneLib.buildPackage (commonArgs // {
   # `nix build` before committing (see CLAUDE.md) now blocks on dead code and
   # clippy lints.
   nativeBuildInputs = [ installShellFiles clippy ];
-  nativeCheckInputs = [ git ];
+  # `jujutsu` (jj) is needed by the jj-colocated integration tests: `jig create`
+  # runs `jj git init --colocate` on writable repos, and the merge/destroy
+  # visibility boundary depends on `jj git export`. Without jj on PATH in the
+  # sandbox those paths short-circuit and go untested.
+  nativeCheckInputs = [ git jujutsu ];
 
   preCheck = ''
     export HOME=$(mktemp -d)

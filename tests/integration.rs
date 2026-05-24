@@ -1330,3 +1330,397 @@ fn test_crash_after_data_removed_recovery_finishes_destroy() {
         .success()
         .stdout(predicate::str::contains("All clear"));
 }
+
+// ============================================================================
+// jj-colocated fixture tests (Phase 5)
+//
+// Every other fixture in this file is a plain git repo, so `jj git export` /
+// `jj git import` in src/exec.rs short-circuit to `Ok(false)` (no `.jj` dir)
+// and the jj-dependent behaviour — the heart of the agent contract — goes
+// untested. These tests build a real jj-colocated repo (exactly what
+// `jig create` produces when jj is on PATH) and drive the paths that depend
+// on it: merge's `jj git export` → git ref → fast-forward, destroy's
+// unmerged-work visibility boundary, and status/list against a real workspace.
+//
+// Hermeticity: `jj` reads its user identity from the config file named by
+// `$JJ_CONFIG`. We point it at a temp file containing a name/email so the
+// fixture's jj invocations work under `nix build`, which runs with a fresh
+// empty `$HOME` and no global jj config. `jig`'s own jj calls (init/import/
+// export) do not create commits and so need no identity; `jig create` runs
+// `jj git init --colocate` regardless. jj is provided to the sandbox via
+// `nativeCheckInputs = [ git jujutsu ]` in nix/package.nix.
+// ============================================================================
+
+/// Run a jj subcommand in `repo` with a fully isolated, hermetic config,
+/// asserting success.
+///
+/// jj layers config from `$HOME`/`$XDG_CONFIG_HOME` *and* `$JJ_CONFIG`, so
+/// setting `JJ_CONFIG` alone is not enough — a host user config (e.g. one that
+/// defines `immutable_heads()`/`trunk()` referencing `main@origin`) would still
+/// be read and break commands in a repo that has no `origin` remote. We point
+/// `HOME` and `XDG_CONFIG_HOME` at empty temp dirs and supply identity via
+/// `JJ_CONFIG`, so the only config jj sees is ours. This makes the fixture
+/// behave identically in the dev shell and under `nix build` (empty `$HOME`).
+fn jj(repo: &Path, args: &[&str]) {
+    let cfg = jj_config_file(repo);
+    let iso_home = repo.join(".jj-test-home");
+    std::fs::create_dir_all(&iso_home).unwrap();
+    let out = std::process::Command::new("jj")
+        .args(args)
+        .current_dir(repo)
+        .env("HOME", &iso_home)
+        .env("XDG_CONFIG_HOME", &iso_home)
+        .env("JJ_CONFIG", &cfg)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "jj {:?} failed in {}: {}",
+        args,
+        repo.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Path to (creating if needed) a hermetic jj config file with a test identity,
+/// stored next to the repo so it is reused across calls for that repo.
+fn jj_config_file(repo: &Path) -> std::path::PathBuf {
+    let cfg = repo.join(".jj-test-config.toml");
+    if !cfg.exists() {
+        std::fs::write(
+            &cfg,
+            "[user]\nname = \"Test\"\nemail = \"test@test.com\"\n",
+        )
+        .unwrap();
+    }
+    cfg
+}
+
+/// Create a git repo AND colocate jj on top of it, mirroring what `jig create`
+/// produces for a writable repo. Returns the repo path. The repo has one
+/// initial git commit on `main`, then `jj git init --colocate` is run so the
+/// repo has a real `.jj/` directory and a usable jj workspace.
+fn create_jj_fixture_repo(dir: &Path) -> std::path::PathBuf {
+    let repo = dir.join("jj-fixture-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    git(&["init", "--initial-branch=main"]);
+    git(&["config", "user.email", "test@test.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(repo.join("README.md"), "# jj fixture\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+
+    // Colocate jj. `jj git init --colocate` imports the existing git history
+    // and creates `.jj/`; it does not create commits, so no identity needed.
+    jj(&repo, &["git", "init", "--colocate"]);
+
+    repo
+}
+
+/// Read the git OID a jj bookmark/branch resolves to inside a colocated repo.
+fn git_ref_oid(repo: &Path, refname: &str) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", refname])
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    if out.status.success() {
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        None
+    }
+}
+
+#[test]
+fn test_jj_merge_exports_bookmark_and_fast_forwards() {
+    // Covers: merge's `jj git export` (returns true for a real `.jj` repo) →
+    // git ref → fast-forward. The new work is authored as a jj change and the
+    // `main` bookmark is advanced via jj, so the commit only reaches the
+    // source repo through the jj→git export boundary that merge relies on.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_jj_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-merge", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/jj-merge/repos/writable/jj-fixture-repo");
+    // The jig copy must itself be jj-colocated (jig create ran the colocate).
+    assert!(
+        jig_repo.join(".jj").exists(),
+        "jig copy should be jj-colocated"
+    );
+
+    let source_before = branch_oid(&source, "main");
+
+    // Agent authors work as a jj change and advances `main` via jj (not git).
+    std::fs::write(jig_repo.join("agent.txt"), "agent jj output\n").unwrap();
+    jj(&jig_repo, &["describe", "-m", "agent jj work"]);
+    jj(&jig_repo, &["bookmark", "set", "main", "-r", "@"]);
+    jj(&jig_repo, &["new"]);
+
+    let jj_main_oid = git_ref_oid(&jig_repo, "refs/heads/main").unwrap();
+    assert_ne!(
+        jj_main_oid, source_before,
+        "jj-authored commit should have advanced the jig's main"
+    );
+
+    // Merge fast-forwards the source's main to include the jj-authored commit.
+    jig_cmd(root.path(), mount.path())
+        .args(["merge", "jj-merge"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Fast-forwarded"));
+
+    let source_after = branch_oid(&source, "main");
+    assert_ne!(
+        source_before, source_after,
+        "source main should advance after merging jj work"
+    );
+    assert!(
+        commit_reachable(&source, &jj_main_oid, "main"),
+        "jj-authored commit must be reachable from source main after merge"
+    );
+}
+
+#[test]
+fn test_jj_destroy_blocked_by_unmerged_bookmark() {
+    // Covers: destroy's unmerged-work check against real jj bookmarks where
+    // `jj git export` succeeds and reveals unmerged work → blocked with
+    // JigError::UnmergedWork; and that --force overrides it.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_jj_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-destroy", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/jj-destroy/repos/writable/jj-fixture-repo");
+
+    // Agent creates a jj change on a NEW bookmark not reachable from source.
+    std::fs::write(jig_repo.join("wip.txt"), "unmerged agent work\n").unwrap();
+    jj(&jig_repo, &["describe", "-m", "unmerged work"]);
+    jj(&jig_repo, &["bookmark", "create", "agentwork", "-r", "@"]);
+    jj(&jig_repo, &["new"]);
+
+    // The bookmark must exist as a git ref (exported) and be off main.
+    assert!(
+        git_ref_oid(&jig_repo, "refs/heads/agentwork").is_some(),
+        "bookmark should be exported to a git ref"
+    );
+
+    // Destroy without --force is blocked: real unmerged work was revealed
+    // through the jj→git export boundary.
+    jig_cmd(root.path(), mount.path())
+        .args(["destroy", "jj-destroy"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unmerged work"))
+        .stderr(predicate::str::contains("To force destroy"));
+
+    // Jig still exists (block must not delete anything).
+    assert!(root.path().join("data/jj-destroy").exists());
+    assert!(root.path().join("meta/jj-destroy.toml").exists());
+
+    // --force overrides the check and destroys the jig.
+    jig_cmd(root.path(), mount.path())
+        .args(["destroy", "jj-destroy", "--force"])
+        .assert()
+        .success();
+    assert!(!root.path().join("data/jj-destroy").exists());
+    assert!(!root.path().join("meta/jj-destroy.toml").exists());
+}
+
+#[test]
+fn test_jj_destroy_allowed_after_merge() {
+    // Covers: a jig whose jj work HAS been merged can be destroyed without
+    // --force. The unmerged-work check finds nothing local-only because the
+    // merge fast-forwarded the source to include the jj commit.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_jj_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-merged", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/jj-merged/repos/writable/jj-fixture-repo");
+
+    // Advance main via jj, then merge it back so the work is reachable from
+    // the source. After that the unmerged-work check should pass.
+    std::fs::write(jig_repo.join("done.txt"), "merged agent work\n").unwrap();
+    jj(&jig_repo, &["describe", "-m", "work to merge"]);
+    jj(&jig_repo, &["bookmark", "set", "main", "-r", "@"]);
+    jj(&jig_repo, &["new"]);
+
+    jig_cmd(root.path(), mount.path())
+        .args(["merge", "jj-merged"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Fast-forwarded"));
+
+    // Destroy WITHOUT --force succeeds: nothing is unmerged.
+    jig_cmd(root.path(), mount.path())
+        .args(["destroy", "jj-merged"])
+        .assert()
+        .success();
+    assert!(!root.path().join("data/jj-merged").exists());
+}
+
+#[test]
+fn test_jj_destroy_blocked_when_export_fails() {
+    // Covers: the "`jj git export` fails for a repo that has a `.jj/`
+    // directory → destroy blocked" branch (DESIGN "Visibility boundary for
+    // destroy"). We corrupt the jig copy's `.jj/` so `jj git export` errors;
+    // git_export then returns Ok(false) while `.jj` exists, which destroy
+    // treats as "cannot verify merge status" and blocks (overridable by
+    // --force).
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_jj_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-broken", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/jj-broken/repos/writable/jj-fixture-repo");
+    assert!(jig_repo.join(".jj").exists());
+
+    // Corrupt the jj store so `jj git export` fails but `.jj/` still exists.
+    std::fs::remove_dir_all(jig_repo.join(".jj/repo")).unwrap();
+    std::fs::write(jig_repo.join(".jj/repo"), "garbage\n").unwrap();
+
+    jig_cmd(root.path(), mount.path())
+        .args(["destroy", "jj-broken"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("jj git export failed"));
+
+    // Still present; --force overrides the blocked check.
+    assert!(root.path().join("data/jj-broken").exists());
+    jig_cmd(root.path(), mount.path())
+        .args(["destroy", "jj-broken", "--force"])
+        .assert()
+        .success();
+    assert!(!root.path().join("data/jj-broken").exists());
+}
+
+#[test]
+fn test_jj_status_and_list_against_colocated_repo() {
+    // Covers: `jig status` / `jig list --verbose` against a real colocated
+    // repo that has a jj workspace and commits beyond the initial state.
+    //
+    // NOTE: the current status.rs / list.rs implementations report metadata
+    // only — they do NOT run `jj log` / `jj diff` to compute per-repo
+    // revision counts or changed-file summaries (DESIGN "jig status" /
+    // "jig list --verbose" describe those, but the code does not produce
+    // them). So we assert structurally on the JSON that the commands actually
+    // emit, against a repo whose jj state is non-trivial, confirming they run
+    // cleanly and report the repo sensibly. See the report for this gap.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_jj_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-status", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/jj-status/repos/writable/jj-fixture-repo");
+
+    // Build non-trivial jj state: a real workspace plus commits beyond initial.
+    let workspaces = root.path().join("data/jj-status/workspaces");
+    std::fs::create_dir_all(&workspaces).unwrap();
+    std::fs::write(jig_repo.join("feature.txt"), "feature work\n").unwrap();
+    jj(&jig_repo, &["describe", "-m", "feature commit"]);
+    jj(&jig_repo, &["bookmark", "create", "feature", "-r", "@"]);
+    jj(&jig_repo, &["new"]);
+    jj(
+        &jig_repo,
+        &[
+            "workspace",
+            "add",
+            "--name",
+            "jj-fixture-repo-agent1",
+            workspaces.join("jj-fixture-repo-agent1").to_str().unwrap(),
+        ],
+    );
+
+    // status --format json: structural assertions on the real output.
+    let out = jig_cmd(root.path(), mount.path())
+        .args(["--format", "json", "status", "jj-status"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "status failed: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["name"], "jj-status");
+    let repos = v["repos"].as_array().expect("repos array");
+    assert_eq!(repos.len(), 1, "exactly one repo expected");
+    assert_eq!(repos[0]["name"], "jj-fixture-repo");
+    assert_eq!(repos[0]["writable"], true);
+    assert_eq!(repos[0]["source"], source.display().to_string());
+    // The host path it points at is the real colocated jig copy.
+    assert_eq!(
+        repos[0]["host_path"].as_str().unwrap(),
+        jig_repo.display().to_string()
+    );
+
+    // list --verbose --format json: the jig appears with its repo listed.
+    let out = jig_cmd(root.path(), mount.path())
+        .args(["--format", "json", "list", "--verbose"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "list failed: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let jigs = v["jigs"].as_array().expect("jigs array");
+    let entry = jigs
+        .iter()
+        .find(|j| j["name"] == "jj-status")
+        .expect("jj-status jig present in list");
+    let listed_repos = entry["repos"].as_array().expect("repos array");
+    assert!(
+        listed_repos.iter().any(|r| r == "jj-fixture-repo"),
+        "repo should be listed for the jig"
+    );
+}
