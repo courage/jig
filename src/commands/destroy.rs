@@ -138,6 +138,10 @@ fn destroy_locked(
             source: e,
         })?;
     }
+    // Fault point: the data dir is gone but the meta file remains and the intent
+    // is still set. Recovery must finish the cleanup (remove meta) so no stale
+    // half-destroyed jig is left behind.
+    crate::fault::maybe_abort("after_data_removed");
     if paths.meta_file.exists() {
         std::fs::remove_file(&paths.meta_file).map_err(|e| JigError::Io {
             context: format!("removing metadata for jig \"{}\"", name),

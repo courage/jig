@@ -127,6 +127,7 @@ fn create_locked(
         context: format!("creating directory tree for jig \"{}\"", name),
         source: e,
     })?;
+    crate::fault::maybe_abort("mid_create");
 
     // 6. Clone repos
     for (i, repo) in repos.iter().enumerate() {

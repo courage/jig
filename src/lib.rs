@@ -4,6 +4,7 @@ pub mod completions;
 pub mod config;
 pub mod error;
 pub mod exec;
+pub mod fault;
 pub mod fs;
 pub mod intent;
 pub mod lock;

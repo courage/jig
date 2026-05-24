@@ -742,7 +742,10 @@ and composition with other tools from day one.
   (`.intent.<tag>.<pid>`) so concurrent operations do not clobber each
   other's recovery records. Intent recovery acquires the global lock
   before mutating state; if it is contended, recovery is deferred to
-  the next clean startup.
+  the next clean startup. An internal `JIG_FAULT_INJECT` hook aborts the
+  process at named points (e.g. `after_vm_start`, `after_data_removed`) so
+  recovery can be exercised against real mid-operation crashes in tests; it
+  is compiled in but inert unless the environment variable is set.
 
   **Signal handling**: Ctrl-C sets an atomic flag checked between major
   operation steps (cooperative cancellation). The operation returns an

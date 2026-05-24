@@ -113,6 +113,7 @@ fn attach_locked(
     }
     let link_path = config.mount_dir.join(vm_name);
     crate::fs::atomic_symlink(&paths.data_dir, &link_path)?;
+    crate::fault::maybe_abort("after_symlink");
 
     // 8b. Advance the intent to VmStarted before starting the VM. `intent_filename`
     // keys on jig + vm (not phase), so this overwrites the same file in place. If
@@ -140,6 +141,11 @@ fn attach_locked(
         crate::intent::clear_intent(&intent_path)?;
         return Err(e);
     }
+
+    // Fault point: the VM is now running and the intent is VmStarted, but the
+    // intent has not been cleared. This is exactly the window the phase fix
+    // protects — recovery must stop the VM and remove the symlink.
+    crate::fault::maybe_abort("after_vm_start");
 
     // 10. Clear intent
     crate::intent::clear_intent(&intent_path)?;

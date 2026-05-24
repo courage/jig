@@ -1211,3 +1211,122 @@ fn test_attach_start_failure_cleans_up_via_fake_vmm() {
     // Symlink must have been rolled back.
     assert!(!mount.path().join("vm-1").exists());
 }
+
+// ============================================================================
+// Crash-injection recovery tests.
+//
+// These exercise the `JIG_FAULT_INJECT` hook: a `jig` invocation aborts
+// (SIGABRT) at a labelled point, leaving partial on-disk state. A subsequent
+// `jig` invocation WITHOUT the env var triggers startup intent recovery, which
+// must finish/undo the operation. The fake VMM tracks running state via files,
+// so we can prove recovery actually STOPPED the VM, not merely removed a symlink.
+// ============================================================================
+
+#[test]
+fn test_crash_after_vm_start_recovery_stops_vm() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let repo = create_fixture_repo(fixtures.path());
+    let vmm = FakeVmm::new(0);
+    let repo_spec = format!("{}:rw", repo.display());
+
+    jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .args(["create", "feature", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    // Attach, but abort immediately after the VM starts and before the intent
+    // is cleared. The process dies via SIGABRT (signal 6 / exit code 134).
+    let assert = jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .env("JIG_FAULT_INJECT", "after_vm_start")
+        .args(["attach", "feature", "vm-1"])
+        .assert()
+        .failure();
+    // It crashed via abort (SIGABRT), not a clean error exit.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        let status = assert.get_output().status;
+        assert!(
+            status.signal() == Some(6) || status.code() == Some(134),
+            "expected SIGABRT, got {status:?}"
+        );
+    }
+
+    // Post-crash state: symlink present, VM "running", intent left behind.
+    let link = mount.path().join("vm-1");
+    assert!(link.is_symlink(), "symlink should exist after crash");
+    assert!(vmm.is_running("vm-1"), "VM should be running after crash");
+
+    // Run any jig command WITHOUT the fault env var. Startup recovery reads the
+    // VmStarted intent and must stop the VM and remove the symlink.
+    jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .args(["list"])
+        .assert()
+        .success();
+
+    // The mount symlink is gone...
+    assert!(!link.exists(), "recovery should remove the stale symlink");
+    // ...AND the VM was actually stopped. This is the load-bearing assertion:
+    // with the pre-fix SymlinkUpdated intent, recovery would only remove the
+    // symlink and this VM would still be running.
+    assert!(
+        !vmm.is_running("vm-1"),
+        "recovery must STOP the orphaned VM, not just remove the symlink"
+    );
+    // And recovery must have run a stop for vm-1 during the recovery invocation.
+    assert!(
+        vmm.log_contents().matches("stop vm-1").count() >= 1,
+        "recovery should have invoked the VMM stop command for vm-1"
+    );
+}
+
+#[test]
+fn test_crash_after_data_removed_recovery_finishes_destroy() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let repo = create_fixture_repo(fixtures.path());
+    let vmm = FakeVmm::new(0);
+    let repo_spec = format!("{}:rw", repo.display());
+
+    jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .args(["create", "doomed", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let meta_file = root.path().join("meta/doomed.toml");
+    let data_dir = root.path().join("data/doomed");
+    assert!(meta_file.exists());
+    assert!(data_dir.exists());
+
+    // Destroy, but abort after the data dir is removed and before the meta file
+    // is removed / intent cleared.
+    jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .env("JIG_FAULT_INJECT", "after_data_removed")
+        .args(["destroy", "doomed", "--force"])
+        .assert()
+        .failure();
+
+    // Post-crash: data gone, but meta still present (half-destroyed).
+    assert!(!data_dir.exists(), "data dir should be removed before the crash");
+    assert!(meta_file.exists(), "meta should remain after the crash");
+
+    // Recovery invocation (no fault env) finishes the cleanup.
+    jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .args(["list"])
+        .assert()
+        .success();
+
+    // Jig is fully gone: no meta, no data, no stale intent.
+    assert!(!meta_file.exists(), "recovery should remove the meta file");
+    assert!(!data_dir.exists());
+
+    // doctor reports a clean system (no orphaned state, no stale intents).
+    jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .args(["doctor"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("All clear"));
+}
