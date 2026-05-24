@@ -73,6 +73,7 @@ impl TestHarness {
         let config = Config {
             root: root_dir.path().to_owned(),
             mount_dir: mount_dir.path().to_owned(),
+            vmm: Default::default(),
         };
 
         // Ensure root dirs exist

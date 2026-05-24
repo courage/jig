@@ -354,6 +354,7 @@ pub mod helpers {
             let config = Config {
                 root: root.to_owned(),
                 mount_dir: mount.clone(),
+                vmm: Default::default(),
             };
 
             // Create a symlink: mount/vm-1 -> data/jig-a
@@ -375,6 +376,7 @@ pub mod helpers {
             let config = Config {
                 root: root.to_owned(),
                 mount_dir: mount.clone(),
+                vmm: Default::default(),
             };
 
             // No attachments
@@ -401,6 +403,7 @@ pub mod helpers {
             let config = Config {
                 root: root.to_owned(),
                 mount_dir: mount.clone(),
+                vmm: Default::default(),
             };
 
             // No attachment
@@ -427,6 +430,7 @@ pub mod helpers {
             let config = Config {
                 root: root.to_owned(),
                 mount_dir: mount.clone(),
+                vmm: Default::default(),
             };
 
             // Valid symlink: mount/vm-1 -> root/data/jig-a (absolute, inside data/)

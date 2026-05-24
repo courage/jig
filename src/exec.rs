@@ -237,112 +237,76 @@ pub enum VmState {
     Failed,
 }
 
-pub mod systemctl {
-    use super::*;
+/// Execution timeout for the start/stop VM commands.
+const VM_COMMAND_TIMEOUT_SECS: u64 = 30;
 
-    const TIMEOUT_SECS: u64 = 30;
-
-    pub fn stop_vm(vm_name: &str) -> Result<(), JigError> {
-        let unit = format!("microvm@{vm_name}.service");
-        // Use --no-block=false (default) so systemctl blocks until stopped
-        run_with_timeout("systemctl", &["stop", &unit], TIMEOUT_SECS)?;
-        verify_inactive(vm_name)
-    }
-
-    pub fn start_vm(vm_name: &str) -> Result<(), JigError> {
-        let unit = format!("microvm@{vm_name}.service");
-        run_with_timeout("systemctl", &["start", &unit], TIMEOUT_SECS)?;
-        verify_active(vm_name)
-    }
-
-    pub fn is_active(vm_name: &str) -> Result<bool, JigError> {
-        Ok(vm_state(vm_name)? == VmState::Active)
-    }
-
-    /// Query the tri-state status of a VM unit.
-    pub fn vm_state(vm_name: &str) -> Result<VmState, JigError> {
-        let unit = format!("microvm@{vm_name}.service");
-        let output = run_unchecked("systemctl", &["is-active", &unit], None)?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        match stdout.trim() {
-            "active" => Ok(VmState::Active),
-            "failed" => Ok(VmState::Failed),
-            _ => Ok(VmState::Inactive),
-        }
-    }
-
-    fn verify_active(vm_name: &str) -> Result<(), JigError> {
-        for _ in 0..5 {
-            if is_active(vm_name)? {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
-        Err(JigError::VmStartFailed {
-            vm: vm_name.to_string(),
-            reason: "unit did not reach active state after start".to_string(),
+/// Run an argv vector, ignoring exit status (used for the status command).
+fn run_argv_unchecked(argv: &[String]) -> Result<Output, JigError> {
+    let (cmd, args) = argv.split_first().ok_or_else(|| JigError::InvalidVmmConfig {
+        detail: "empty VM command".to_string(),
+    })?;
+    tracing::debug!(?argv, "exec vm command (unchecked)");
+    Command::new(cmd)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| JigError::Io {
+            context: format!("running {cmd}"),
+            source: e,
         })
-    }
+}
 
-    fn verify_inactive(vm_name: &str) -> Result<(), JigError> {
-        for _ in 0..5 {
-            if !is_active(vm_name)? {
-                return Ok(());
+/// Run an argv vector with a timeout, failing on non-zero exit.
+fn run_argv_with_timeout(argv: &[String], timeout_secs: u64) -> Result<(), JigError> {
+    let (cmd, args) = argv.split_first().ok_or_else(|| JigError::InvalidVmmConfig {
+        detail: "empty VM command".to_string(),
+    })?;
+    tracing::debug!(?argv, timeout_secs, "exec vm command with timeout");
+    let mut child = Command::new(cmd)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| JigError::Io {
+            context: format!("running {cmd}"),
+            source: e,
+        })?;
+
+    let timeout = Duration::from_secs(timeout_secs);
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait().map_err(|e| JigError::Io {
+            context: format!("waiting for {cmd}"),
+            source: e,
+        })? {
+            Some(status) => {
+                if status.success() {
+                    return Ok(());
+                }
+                // Read stderr for the error message
+                let mut stderr_buf = Vec::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = stderr.read_to_end(&mut stderr_buf);
+                }
+                let stderr = String::from_utf8_lossy(&stderr_buf);
+                return Err(JigError::VmCommandFailed {
+                    context: argv.join(" "),
+                    detail: stderr.trim().to_string(),
+                });
             }
-            std::thread::sleep(Duration::from_secs(1));
-        }
-        tracing::warn!(vm = vm_name, "unit still active after stop, proceeding anyway");
-        Ok(())
-    }
-
-    fn run_with_timeout(cmd: &str, args: &[&str], timeout_secs: u64) -> Result<(), JigError> {
-        tracing::debug!(cmd, ?args, timeout_secs, "exec with timeout");
-        let mut child = Command::new(cmd)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| JigError::Io {
-                context: format!("running {cmd}"),
-                source: e,
-            })?;
-
-        let timeout = Duration::from_secs(timeout_secs);
-        let start = std::time::Instant::now();
-        loop {
-            match child.try_wait().map_err(|e| JigError::Io {
-                context: format!("waiting for {cmd}"),
-                source: e,
-            })? {
-                Some(status) => {
-                    if status.success() {
-                        return Ok(());
-                    }
-                    // Read stderr for the error message
-                    let mut stderr_buf = Vec::new();
-                    if let Some(mut stderr) = child.stderr.take() {
-                        use std::io::Read;
-                        let _ = stderr.read_to_end(&mut stderr_buf);
-                    }
-                    let stderr = String::from_utf8_lossy(&stderr_buf);
-                    return Err(JigError::SystemctlFailed {
-                        context: format!("{cmd} {}", args.join(" ")),
-                        detail: stderr.trim().to_string(),
+            None => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    // Reap the zombie process
+                    let _ = child.wait();
+                    return Err(JigError::Timeout {
+                        context: argv.join(" "),
+                        timeout_secs,
                     });
                 }
-                None => {
-                    if start.elapsed() > timeout {
-                        let _ = child.kill();
-                        // Reap the zombie process
-                        let _ = child.wait();
-                        return Err(JigError::Timeout {
-                            context: format!("{cmd} {}", args.join(" ")),
-                            timeout_secs,
-                        });
-                    }
-                    std::thread::sleep(Duration::from_millis(250));
-                }
+                std::thread::sleep(Duration::from_millis(250));
             }
         }
     }
@@ -350,24 +314,85 @@ pub mod systemctl {
 
 /// Trait for VM management, enabling test doubles.
 pub trait VmManager {
-    fn stop(&self, vm: &str) -> Result<(), JigError>;
     fn start(&self, vm: &str) -> Result<(), JigError>;
+    fn stop(&self, vm: &str) -> Result<(), JigError>;
+    /// Tri-state run status of the VM.
+    fn state(&self, vm: &str) -> Result<VmState, JigError>;
     #[allow(dead_code)]
-    fn is_active(&self, vm: &str) -> Result<bool, JigError>;
+    fn is_active(&self, vm: &str) -> Result<bool, JigError> {
+        Ok(self.state(vm)? == VmState::Active)
+    }
 }
 
-/// Real implementation using systemd.
-pub struct SystemdVmManager;
+/// VM manager that drives a configurable triple of external commands.
+///
+/// Each command is an argv vector in which the `{vm}` token is replaced with
+/// the VM name. Commands are executed directly (no shell). See `DESIGN.md`
+/// "VMM command contract" for the full semantics.
+pub struct CommandVmManager {
+    start: Vec<String>,
+    stop: Vec<String>,
+    status: Vec<String>,
+}
 
-impl VmManager for SystemdVmManager {
-    fn stop(&self, vm: &str) -> Result<(), JigError> {
-        systemctl::stop_vm(vm)
+impl CommandVmManager {
+    pub fn new(start: Vec<String>, stop: Vec<String>, status: Vec<String>) -> Self {
+        CommandVmManager { start, stop, status }
     }
+
+    /// Poll `state` until the VM is active, or fail after a fixed number of tries.
+    fn verify_active(&self, vm: &str) -> Result<(), JigError> {
+        for _ in 0..5 {
+            if self.state(vm)? == VmState::Active {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        Err(JigError::VmStartFailed {
+            vm: vm.to_string(),
+            reason: "VM did not reach active state after start".to_string(),
+        })
+    }
+
+    /// Poll `state` until the VM is no longer active; warn and proceed otherwise.
+    fn verify_inactive(&self, vm: &str) -> Result<(), JigError> {
+        for _ in 0..5 {
+            if self.state(vm)? != VmState::Active {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        tracing::warn!(vm, "VM still active after stop, proceeding anyway");
+        Ok(())
+    }
+}
+
+/// Replace the `{vm}` token in each argument of a command template.
+pub fn substitute(template: &[String], vm: &str) -> Vec<String> {
+    template.iter().map(|arg| arg.replace("{vm}", vm)).collect()
+}
+
+impl VmManager for CommandVmManager {
     fn start(&self, vm: &str) -> Result<(), JigError> {
-        systemctl::start_vm(vm)
+        run_argv_with_timeout(&substitute(&self.start, vm), VM_COMMAND_TIMEOUT_SECS)?;
+        self.verify_active(vm)
     }
-    fn is_active(&self, vm: &str) -> Result<bool, JigError> {
-        systemctl::is_active(vm)
+
+    fn stop(&self, vm: &str) -> Result<(), JigError> {
+        run_argv_with_timeout(&substitute(&self.stop, vm), VM_COMMAND_TIMEOUT_SECS)?;
+        self.verify_inactive(vm)
+    }
+
+    fn state(&self, vm: &str) -> Result<VmState, JigError> {
+        let argv = substitute(&self.status, vm);
+        let output = run_argv_unchecked(&argv)?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // Exit code is ignored; the run state is read from stdout.
+        Ok(match stdout.lines().next().unwrap_or("").trim() {
+            "active" => VmState::Active,
+            "failed" => VmState::Failed,
+            _ => VmState::Inactive,
+        })
     }
 }
 
@@ -381,6 +406,8 @@ pub mod test_support {
     pub struct TestVmManager {
         pub calls: RefCell<Vec<(String, String)>>,
         pub active_vms: RefCell<std::collections::HashSet<String>>,
+        /// VMs reported as failed by `state` (takes precedence over active).
+        pub failed_vms: RefCell<std::collections::HashSet<String>>,
         pub fail_start: RefCell<Option<String>>,
     }
 
@@ -390,6 +417,7 @@ pub mod test_support {
             TestVmManager {
                 calls: RefCell::new(Vec::new()),
                 active_vms: RefCell::new(std::collections::HashSet::new()),
+                failed_vms: RefCell::new(std::collections::HashSet::new()),
                 fail_start: RefCell::new(None),
             }
         }
@@ -420,11 +448,76 @@ pub mod test_support {
             Ok(())
         }
 
-        fn is_active(&self, vm: &str) -> Result<bool, JigError> {
+        fn state(&self, vm: &str) -> Result<VmState, JigError> {
             self.calls
                 .borrow_mut()
-                .push(("is_active".to_string(), vm.to_string()));
-            Ok(self.active_vms.borrow().contains(vm))
+                .push(("state".to_string(), vm.to_string()));
+            if self.failed_vms.borrow().contains(vm) {
+                Ok(VmState::Failed)
+            } else if self.active_vms.borrow().contains(vm) {
+                Ok(VmState::Active)
+            } else {
+                Ok(VmState::Inactive)
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|p| p.to_string()).collect()
+    }
+
+    #[test]
+    fn test_substitute_replaces_token() {
+        assert_eq!(
+            substitute(&s(&["a", "{vm}", "b{vm}c"]), "x"),
+            s(&["a", "x", "bxc"])
+        );
+    }
+
+    #[test]
+    fn test_substitute_no_token_is_identity() {
+        assert_eq!(substitute(&s(&["a", "b"]), "x"), s(&["a", "b"]));
+    }
+
+    /// `echo` is used as a stand-in status command; it prints the token jig
+    /// must interpret. The state command's exit code is ignored.
+    fn echo_status_manager(token: &str) -> CommandVmManager {
+        CommandVmManager::new(s(&["true"]), s(&["true"]), s(&["echo", token]))
+    }
+
+    #[test]
+    fn test_state_maps_active() {
+        assert_eq!(
+            echo_status_manager("active").state("vm").unwrap(),
+            VmState::Active
+        );
+    }
+
+    #[test]
+    fn test_state_maps_failed() {
+        assert_eq!(
+            echo_status_manager("failed").state("vm").unwrap(),
+            VmState::Failed
+        );
+    }
+
+    #[test]
+    fn test_state_unknown_token_is_inactive() {
+        assert_eq!(
+            echo_status_manager("something-else").state("vm").unwrap(),
+            VmState::Inactive
+        );
+    }
+
+    #[test]
+    fn test_state_empty_output_is_inactive() {
+        // `true` produces no output → Inactive.
+        let mgr = CommandVmManager::new(s(&["true"]), s(&["true"]), s(&["true"]));
+        assert_eq!(mgr.state("vm").unwrap(), VmState::Inactive);
     }
 }

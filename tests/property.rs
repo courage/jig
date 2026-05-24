@@ -334,6 +334,7 @@ proptest! {
         let config = Config {
             root: root.clone(),
             mount_dir: mount.clone(),
+            vmm: Default::default(),
         };
 
         let target = match &*target_kind {

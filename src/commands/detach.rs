@@ -34,7 +34,7 @@ pub fn run(
     vm_flag: Option<&str>,
     format: &OutputFormat,
 ) -> Result<(), JigError> {
-    run_with_vm_manager(config, jig_name, vm_flag, &crate::exec::SystemdVmManager, format)
+    run_with_vm_manager(config, jig_name, vm_flag, &config.vm_manager(), format)
 }
 
 pub fn run_with_vm_manager(
@@ -184,6 +184,7 @@ mod tests {
         let config = crate::config::Config {
             root: root.clone(),
             mount_dir: mount.clone(),
+            vmm: Default::default(),
         };
         setup_attached_jig(&root, &mount, "test-jig", "vm-1");
 
@@ -213,6 +214,7 @@ mod tests {
         let config = crate::config::Config {
             root: root.clone(),
             mount_dir: mount.clone(),
+            vmm: Default::default(),
         };
 
         // Create jig without attachment
@@ -251,6 +253,7 @@ mod tests {
         let config = crate::config::Config {
             root: root.clone(),
             mount_dir: mount.clone(),
+            vmm: Default::default(),
         };
         setup_attached_jig(&root, &mount, "test-jig", "vm-1");
 

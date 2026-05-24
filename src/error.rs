@@ -33,8 +33,11 @@ pub enum JigError {
     #[error("No VM attached to jig \"{name}\".\nTo attach: jig attach {name} <vm-name>")]
     NoVmAttached { name: String },
 
-    #[error("VM {vm} failed to start: {reason}\nCheck: systemctl status microvm@{vm}.service\nThe symlink has been removed; the jig is active with no VM.")]
+    #[error("VM {vm} failed to start: {reason}\nCheck the VM with your VMM's status command.\nThe symlink has been removed; the jig is active with no VM.")]
     VmStartFailed { vm: String, reason: String },
+
+    #[error("Invalid VMM configuration: {detail}")]
+    InvalidVmmConfig { detail: String },
 
     // --- Repo errors ---
     #[error("Repo name collision: sources {sources} both resolve to \"{name}\".\nUse explicit names: --repo <source>:rw:{name}-a --repo <source>:ro:{name}-b")]
@@ -84,8 +87,8 @@ pub enum JigError {
     #[error("git {context}: {detail}")]
     GitFailed { context: String, detail: String },
 
-    #[error("systemctl {context}: {detail}")]
-    SystemctlFailed { context: String, detail: String },
+    #[error("vm command {context}: {detail}")]
+    VmCommandFailed { context: String, detail: String },
 
     #[error("copy {context}: {detail}")]
     CopyFailed { context: String, detail: String },
@@ -128,6 +131,7 @@ impl JigError {
             JigError::JigAlreadyHasVm { .. } => "JigAlreadyHasVm",
             JigError::NoVmAttached { .. } => "NoVmAttached",
             JigError::VmStartFailed { .. } => "VmStartFailed",
+            JigError::InvalidVmmConfig { .. } => "InvalidVmmConfig",
             JigError::RepoNameCollision { .. } => "RepoNameCollision",
             JigError::AmbiguousRepo { .. } => "AmbiguousRepo",
             JigError::UnsupportedSchema { .. } => "UnsupportedSchema",
@@ -136,7 +140,7 @@ impl JigError {
             JigError::TomlParse { .. } => "TomlParse",
             JigError::Command { .. } => "Command",
             JigError::GitFailed { .. } => "GitFailed",
-            JigError::SystemctlFailed { .. } => "SystemctlFailed",
+            JigError::VmCommandFailed { .. } => "VmCommandFailed",
             JigError::CopyFailed { .. } => "CopyFailed",
             JigError::Timeout { .. } => "Timeout",
             JigError::InvalidRepoSpec(_) => "InvalidRepoSpec",

@@ -2,6 +2,7 @@ use crate::cli::OutputFormat;
 use crate::commands::CommandOutput;
 use crate::config::Config;
 use crate::error::JigError;
+use crate::exec::VmManager;
 use std::collections::HashSet;
 
 struct DoctorOutput {
@@ -190,7 +191,7 @@ pub fn run(config: &Config, fix: bool, format: &OutputFormat) -> Result<(), JigE
                                 }
 
                                 // Check VM unit state
-                                match crate::exec::systemctl::vm_state(vm_name) {
+                                match config.vm_manager().state(vm_name) {
                                     Ok(crate::exec::VmState::Active) => {} // fine
                                     Ok(crate::exec::VmState::Failed) => {
                                         issues.push(format!(
@@ -351,6 +352,7 @@ mod tests {
         let config = Config {
             root: root.clone(),
             mount_dir: mount.clone(),
+            vmm: Default::default(),
         };
 
         setup_jig(&root, "healthy");
@@ -370,6 +372,7 @@ mod tests {
         let config = Config {
             root: root.clone(),
             mount_dir: mount.clone(),
+            vmm: Default::default(),
         };
 
         // We can't easily capture output from run(), but we can test the
@@ -406,6 +409,7 @@ mod tests {
         let config = Config {
             root: root.clone(),
             mount_dir: mount.clone(),
+            vmm: Default::default(),
         };
 
         // Fix should remove orphaned meta
@@ -432,6 +436,7 @@ mod tests {
         let config = Config {
             root: root.clone(),
             mount_dir: mount.clone(),
+            vmm: Default::default(),
         };
 
         // Fix should remove broken symlink
@@ -456,6 +461,7 @@ mod tests {
         let config = Config {
             root: root.clone(),
             mount_dir: mount.clone(),
+            vmm: Default::default(),
         };
 
         // Without fix: should detect the issue (run succeeds but reports issues)
@@ -488,6 +494,7 @@ mod tests {
         let config = Config {
             root: root.clone(),
             mount_dir: mount.clone(),
+            vmm: Default::default(),
         };
 
         // Fix should recover the stale intent

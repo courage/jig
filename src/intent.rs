@@ -1,5 +1,6 @@
 use crate::config::Config;
 use crate::error::JigError;
+use crate::exec::VmManager;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -147,7 +148,7 @@ pub fn recover(
             phase: AttachPhase::VmStarted,
         } => {
             // VM was started, try to stop it and remove symlink
-            let _ = crate::exec::systemctl::stop_vm(vm);
+            let _ = config.vm_manager().stop(vm);
             let link = config.mount_dir.join(vm);
             let _ = std::fs::remove_file(&link);
             tracing::warn!(

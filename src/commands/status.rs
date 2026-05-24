@@ -3,6 +3,7 @@ use crate::commands::helpers;
 use crate::commands::CommandOutput;
 use crate::config::Config;
 use crate::error::JigError;
+use crate::exec::VmManager;
 use crate::types::JigPaths;
 
 struct StatusOutput {
@@ -98,7 +99,7 @@ pub fn run(config: &Config, name: &str, format: &OutputFormat) -> Result<(), Jig
     // Check VM attachment
     let vm = helpers::find_vm_for_jig(config, name)?;
     let (vm_stale, vm_failed) = if let Some(ref vm_name) = vm {
-        match crate::exec::systemctl::vm_state(vm_name) {
+        match config.vm_manager().state(vm_name) {
             Ok(crate::exec::VmState::Active) => (false, false),
             Ok(crate::exec::VmState::Failed) => (false, true),
             Ok(crate::exec::VmState::Inactive) => (true, false),

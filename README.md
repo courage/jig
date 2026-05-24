@@ -82,11 +82,13 @@ Repos are specified as `<source>:<mode>[:<name>]`:
 jig is deliberately unopinionated about how your VMs are built or run. It
 couples to exactly two things:
 
-1. **Each VM is managed by a systemd unit with a known name.** jig
-   starts, stops, and queries VMs via units named
-   `microvm@<vm-name>.service`. Any VM technology works — QEMU,
-   cloud-hypervisor, firecracker, etc. — as long as there's a
-   corresponding systemd service with that naming convention.
+1. **Each VM is driven by three configurable commands.** jig starts, stops,
+   and queries each VM by running an external *start*, *stop*, and *status*
+   command, with the VM name substituted into the command. The default
+   targets systemd units named `microvm@<vm-name>.service`, but any VM
+   technology works — QEMU, cloud-hypervisor, firecracker, a wrapper script,
+   etc. — by pointing these commands wherever you like (see
+   [Configuration](#configuration)).
 
 2. **Each VM mounts a host directory via a shared filesystem.** jig
    maintains a symlink directory on the host (default:
@@ -157,11 +159,54 @@ The jig tool reads `~/.config/jig/config.toml`:
 ```toml
 root = "~/jigs"                       # where jigs live on disk
 mount_dir = "/var/lib/jig-mounts"     # symlink directory for VM mounts
+
+[vmm]                                 # how jig drives VMs (defaults shown)
+start  = ["systemctl", "start",     "microvm@{vm}.service"]
+stop   = ["systemctl", "stop",      "microvm@{vm}.service"]
+status = ["systemctl", "is-active", "microvm@{vm}.service"]
 ```
 
-Settings can also be provided via environment variables (`JIG_ROOT`,
-`JIG_MOUNT_DIR`) or CLI flags (`--root`, `--mount-dir`). Priority:
-flag > env var > config file > default.
+`root`, `mount_dir`, and `[vmm]` can be set independently — omit `[vmm]`
+(or any of its keys) to keep the systemd defaults shown above, so existing
+setups need no changes.
+
+`root` and `mount_dir` can also be provided via environment variables
+(`JIG_ROOT`, `JIG_MOUNT_DIR`) or CLI flags (`--root`, `--mount-dir`).
+Priority: flag > env var > config file > default. The `[vmm]` commands are
+configured **via the config file only**.
+
+### The VMM command contract
+
+Each `[vmm]` command is an argument vector. jig substitutes the VM name into
+the `{vm}` token and runs the command directly (no shell, so VM names are
+never word-split or interpreted):
+
+- **start** — bring the VM up. jig then polls `status` until the VM reports
+  running; if it never does, the attach is rolled back. A non-zero exit
+  fails the attach immediately.
+- **stop** — bring the VM down. Should be a no-op if the VM is already
+  stopped (jig stops a VM before attaching, and tolerates an already-stopped
+  VM).
+- **status** — report the VM's run state on **stdout** (the exit code is
+  ignored). jig reads the first line:
+  - `active` → running
+  - `failed` → crashed/failed
+  - anything else (including empty output) → stopped
+
+`{vm}` must appear in at least one argument of each command, or jig rejects
+the configuration.
+
+#### Example: a non-systemd VMM
+
+Any program that honors the contract works. For instance, a wrapper script
+`vm-ctl` that takes an action and a VM name:
+
+```toml
+[vmm]
+start  = ["vm-ctl", "start",  "{vm}"]
+stop   = ["vm-ctl", "stop",   "{vm}"]
+status = ["vm-ctl", "status", "{vm}"]   # must print active/failed/stopped
+```
 
 ### NixOS module
 
@@ -199,7 +244,8 @@ For per-user configuration and shell completions:
 - **Linux** (any distro — NixOS is not required, just convenient)
 - **btrfs** (strongly recommended — enables instant reflink copies for `create` and `fork`)
 - **git** and **jj** (Jujutsu) on the host
-- **systemd** managing VM lifecycle
+- **a VM manager** jig can drive via start/stop/status commands (systemd is
+  the default; see [Configuration](#configuration))
 
 ## Building
 

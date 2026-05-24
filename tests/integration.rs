@@ -932,3 +932,200 @@ fn test_sync_then_merge_roundtrip() {
     assert!(commit_reachable(&source, &upstream_oid, "main"));
     assert!(commit_reachable(&source, &agent_oid, "main"));
 }
+
+// ============================================================================
+// Configurable VMM — end-to-end attach/detach against a fake VM manager.
+//
+// These are the only tests that exercise attach/detach through a real
+// subprocess. The fake VMM is a shell script depending only on /bin/sh and
+// coreutils, so it runs under the Nix sandbox where systemd is unavailable.
+// ============================================================================
+
+/// State recorded by the fake VMM, with absolute paths the script can reach.
+struct FakeVmm {
+    _dir: TempDir,
+    /// Directory holding XDG config (`$XDG_CONFIG_HOME`).
+    xdg: std::path::PathBuf,
+    /// Directory holding one file per running VM (contents = status token).
+    state: std::path::PathBuf,
+    /// Append log of every invocation: "<action> <vm>" per line.
+    log: std::path::PathBuf,
+}
+
+impl FakeVmm {
+    /// Write a fake VMM script and a config.toml `[vmm]` table pointing at it.
+    /// `start_exit` is the exit code the `start` action returns (0 = success).
+    fn new(start_exit: i32) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().unwrap();
+        let base = dir.path();
+        let state = base.join("state");
+        let log = base.join("vmm.log");
+        let script = base.join("fake-vmm");
+        let xdg = base.join("xdg");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(xdg.join("jig")).unwrap();
+
+        let script_body = format!(
+            r#"#!/bin/sh
+# fake VMM: <action> <vm>
+action="$1"
+vm="$2"
+echo "$action $vm" >> "{log}"
+case "$action" in
+  start) echo active > "{state}/$vm"; exit {start_exit} ;;
+  stop) rm -f "{state}/$vm" ;;
+  status) [ -f "{state}/$vm" ] && cat "{state}/$vm" ;;
+esac
+exit 0
+"#,
+            log = log.display(),
+            state = state.display(),
+            start_exit = start_exit,
+        );
+        std::fs::write(&script, script_body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let config = format!(
+            r#"[vmm]
+start  = ["{s}", "start", "{{vm}}"]
+stop   = ["{s}", "stop", "{{vm}}"]
+status = ["{s}", "status", "{{vm}}"]
+"#,
+            s = script.display(),
+        );
+        std::fs::write(xdg.join("jig").join("config.toml"), config).unwrap();
+
+        FakeVmm {
+            _dir: dir,
+            xdg,
+            state,
+            log,
+        }
+    }
+
+    fn log_contents(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    fn is_running(&self, vm: &str) -> bool {
+        self.state.join(vm).exists()
+    }
+}
+
+/// `jig` command wired to use the fake VMM via `XDG_CONFIG_HOME`.
+fn jig_cmd_vmm(root: &Path, mount_dir: &Path, vmm: &FakeVmm) -> Command {
+    let mut cmd = jig_cmd(root, mount_dir);
+    cmd.env("XDG_CONFIG_HOME", &vmm.xdg);
+    cmd
+}
+
+#[test]
+fn test_attach_detach_with_fake_vmm() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let repo = create_fixture_repo(fixtures.path());
+    let vmm = FakeVmm::new(0);
+    let repo_spec = format!("{}:rw", repo.display());
+
+    jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .args(["create", "feature", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    // Attach: stops first (idempotent), then starts.
+    jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .args(["attach", "feature", "vm-1"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Attached VM \"vm-1\""));
+
+    // Symlink points at the jig's data dir, VM is running.
+    let link = mount.path().join("vm-1");
+    assert!(link.is_symlink());
+    assert_eq!(
+        std::fs::read_link(&link).unwrap(),
+        root.path().join("data/feature")
+    );
+    assert!(vmm.is_running("vm-1"));
+
+    let log = vmm.log_contents();
+    let stop_idx = log.find("stop vm-1").expect("stop logged");
+    let start_idx = log.find("start vm-1").expect("start logged");
+    assert!(stop_idx < start_idx, "attach must stop before starting");
+
+    // Detach: stops the VM and removes the symlink.
+    jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .args(["detach", "feature"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Detached VM \"vm-1\""));
+
+    assert!(!link.exists());
+    assert!(!vmm.is_running("vm-1"));
+}
+
+#[test]
+fn test_status_reports_failed_and_stale_via_fake_vmm() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let repo = create_fixture_repo(fixtures.path());
+    let vmm = FakeVmm::new(0);
+    let repo_spec = format!("{}:rw", repo.display());
+
+    jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .args(["create", "feature", "--repo", &repo_spec])
+        .assert()
+        .success();
+    jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .args(["attach", "feature", "vm-1"])
+        .assert()
+        .success();
+
+    // Force the VM into the failed state; status must report vm_failed.
+    std::fs::write(vmm.state.join("vm-1"), "failed\n").unwrap();
+    let output = jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .args(["--format", "json", "status", "feature"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["vm_failed"], true);
+    assert_eq!(json["vm_stale"], false);
+
+    // Clear the state (VM stopped externally); status must report vm_stale.
+    std::fs::remove_file(vmm.state.join("vm-1")).unwrap();
+    let output = jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .args(["--format", "json", "status", "feature"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["vm_stale"], true);
+    assert_eq!(json["vm_failed"], false);
+}
+
+#[test]
+fn test_attach_start_failure_cleans_up_via_fake_vmm() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let repo = create_fixture_repo(fixtures.path());
+    // Fake VMM whose `start` exits non-zero.
+    let vmm = FakeVmm::new(1);
+    let repo_spec = format!("{}:rw", repo.display());
+
+    jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .args(["create", "feature", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    jig_cmd_vmm(root.path(), mount.path(), &vmm)
+        .args(["attach", "feature", "vm-1"])
+        .assert()
+        .failure();
+
+    // Symlink must have been rolled back.
+    assert!(!mount.path().join("vm-1").exists());
+}

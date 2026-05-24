@@ -417,13 +417,15 @@ Steps:
 4. Validate: no other VM is already attached to this jig (scan all symlinks
    in `/var/lib/jig-mounts/` to check none point at this jig's data
    directory). If one is, error.
-5. Stop the VM's systemd unit (`microvm@<vm-name>.service`).
+5. Run the configured *stop* command for `<vm-name>` (see "VMM command
+   contract" below).
 6. Create the symlink at `/var/lib/jig-mounts/<vm-name>` pointing to
    `<jig-root>/data/<jig-name>/`. Use atomic symlink replacement
    (`symlink()` to a temp path + `rename()` over the target) to avoid a
    window where the path is absent.
-7. Start the VM's systemd unit. virtiofsd resolves the symlink and serves
-   the jig's data directory. The guest auto-mounts it at `/jig` on boot.
+7. Run the configured *start* command for `<vm-name>`. virtiofsd resolves
+   the symlink and serves the jig's data directory. The guest auto-mounts it
+   at `/jig` on boot.
 8. Release the lock.
 
 If step 7 fails (VM fails to start), the symlink is removed and the error is
@@ -438,7 +440,7 @@ Steps:
 2. Find the VM attached to this jig by scanning symlinks in
    `/var/lib/jig-mounts/` for one that points at this jig's data
    directory. If none found, error.
-3. Stop the VM's systemd unit (`microvm@<vm-name>.service`).
+3. Run the configured *stop* command for `<vm-name>`.
 4. Remove the symlink at `/var/lib/jig-mounts/<vm-name>`.
 5. Release the lock. Jig remains in its current lifecycle state.
 
@@ -451,7 +453,51 @@ than "disconnect this jig."
 If a VM crashes or is stopped externally, the symlink remains but the VM is
 not running. `jig detach` handles this gracefully: it removes the symlink
 regardless of whether the VM is actually running. `jig status` detects
-staleness by checking whether the symlinked VM's systemd unit is active.
+staleness by running the configured *status* command for the symlinked VM
+and inspecting the reported run state (see "VMM command contract").
+
+### VMM command contract
+
+jig couples to the virtual machine manager through exactly three commands,
+configured under the `[vmm]` table in `config.toml`. This is the complete,
+normative interface between jig and any VMM; the systemd/`microvm@` command
+set is merely the default instance.
+
+Each command is an argument vector. The token `{vm}` is replaced with the VM
+name in every argument, and the command is executed directly (no shell), so
+VM names are never subject to word splitting or shell interpretation. stdin
+is connected to `/dev/null`. `{vm}` must appear in at least one argument of
+each command, or the configuration is rejected at load time.
+
+- **start(vm)** — bring the VM up. A non-zero exit fails the operation
+  (`VmStartFailed`). On success, jig polls *status* up to 5 times at 1s
+  intervals until the VM reports `Active`; if it does not, jig returns
+  `VmStartFailed` and rolls back the symlink. A 30s execution timeout applies.
+- **stop(vm)** — bring the VM down. Must be idempotent (succeed when the VM
+  is already stopped). On success, jig polls *status* until the VM is no
+  longer `Active`; if it remains active after 5 tries, jig logs a warning and
+  proceeds. A 30s execution timeout applies. `attach` ignores a `stop`
+  failure (the pre-attach stop is best-effort); `detach` propagates it.
+- **status(vm)** — report the VM's run state. The **exit code is ignored**
+  (systemd's `is-active` exits non-zero for inactive/failed units). jig reads
+  the trimmed first line of **stdout** and maps it to a tri-state:
+  - `active` → `Active`
+  - `failed` → `Failed`
+  - any other value, including empty output → `Inactive`
+
+The `Failed` vs `Inactive` distinction is what lets `jig status` and `jig
+doctor` report a crashed VM differently from a cleanly stopped one. A custom
+VMM's *status* command must therefore emit `active`/`failed` to surface those
+states; anything else is treated as stopped.
+
+The default command set, reproducing jig's historical behavior:
+
+```toml
+[vmm]
+start  = ["systemctl", "start",     "microvm@{vm}.service"]
+stop   = ["systemctl", "stop",      "microvm@{vm}.service"]
+status = ["systemctl", "is-active", "microvm@{vm}.service"]
+```
 
 ## Reviewing and merging code
 
@@ -658,10 +704,12 @@ and composition with other tools from day one.
   repo copies to exploit copy-on-write where available.
 - **jj interaction**: Shell out to `jj` CLI rather than using it as a library.
   This keeps the tool simple and avoids version coupling.
-- **VM management**: VMs are systemd units assumed be named
-  (`microvm@<vm-name>.service`). The jig tool starts/stops these units via
-  `systemctl`. virtiofsd is managed by the virtual machine manager as part of the VM's
-  service dependencies. The jig tool does not invoke virtiofsd directly.
+- **VM management**: jig drives each VM through a configurable triple of
+  *start*/*stop*/*status* commands with `{vm}` substitution (see "VMM command
+  contract"). The default targets systemd units named
+  `microvm@<vm-name>.service` via `systemctl`, but the commands can point at
+  any VMM. virtiofsd is managed by the virtual machine manager as part of the
+  VM's service dependencies; the jig tool does not invoke virtiofsd directly.
 - **Symlink indirection**: Each VM's virtiofs source is a fixed path
   (`/var/lib/jig-mounts/<vm-name>`) declared in the vmm config.
   The jig tool manages this path as a symlink. This avoids rebuilding guest
@@ -750,7 +798,7 @@ independent tools along data-flow boundaries:
 
 1. **jig** (lifecycle): create, fork, destroy, merge, sync
 2. **jig-index** (content inspector): list, status — strictly read-only
-3. **vm-attach** (VM binding): bind, unbind — manages symlinks and systemd
+3. **vm-attach** (VM binding): bind, unbind — manages symlinks and VM commands
 
 The motivation was to separate concerns with different failure modes, different
 operational cadences, and different dependencies. The tools would interact
@@ -815,7 +863,7 @@ boundaries in the system that are worth maintaining as internal structure:
   map to internal modules (lifecycle, index, vm) with clear responsibilities.
 
 - **Privilege separation as a future option.** If VM management requires
-  elevated privileges (systemctl access, write access to
+  elevated privileges (VMM command access, write access to
   `/var/lib/jig-mounts/`), the vm module can be extracted into an internal
   helper binary that the main jig tool invokes — similar to how git uses
   internal binaries like `git-upload-pack` that users do not invoke directly.
