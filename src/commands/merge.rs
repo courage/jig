@@ -86,7 +86,7 @@ fn merge_locked(
         &source_path,
         &jig_repo_path.to_string_lossy(),
         &format!("jig-merge-{name}"),
-        |remote| do_merge(&source_path, remote, branch, dry_run),
+        |remote| do_merge(name, &source_path, &jig_repo_path, remote, branch, dry_run),
     )?;
 
     // Update metadata
@@ -113,7 +113,9 @@ fn merge_locked(
 }
 
 fn do_merge(
+    jig_name: &str,
     source_path: &std::path::Path,
+    jig_repo_path: &std::path::Path,
     temp_remote: &str,
     branch: &str,
     dry_run: bool,
@@ -124,57 +126,51 @@ fn do_merge(
     // Resolve FETCH_HEAD (what we just fetched)
     let fetch_head = resolve_fetch_head(source_path, temp_remote)?;
 
+    // Determine whether advancing `branch` to the fetched head is a
+    // fast-forward (i.e. the current branch tip is an ancestor of the fetch).
+    let is_ff = crate::exec::git::is_ancestor(source_path, branch, &fetch_head)?;
+
     if dry_run {
-        let range = format!("{branch}..{fetch_head}");
-        match crate::exec::git::log_oneline(source_path, &range) {
-            Ok(log) if !log.trim().is_empty() => {
-                Ok(format!("Commits to be merged:\n{log}"))
-            }
-            _ => Ok("No new commits to merge.".to_string()),
-        }
-    } else {
-        let is_ff = crate::exec::git::is_ancestor(source_path, branch, &fetch_head)?;
-
+        // Dry run never modifies the source repo; it only reports what would
+        // happen, distinguishing the fast-forward case from divergence.
         if is_ff {
-            // Fast-forward: just advance the branch ref (works for bare and non-bare repos)
-            let refname = format!("refs/heads/{branch}");
-            crate::exec::git::update_ref(source_path, &refname, &fetch_head)?;
-            Ok(format!("Fast-forwarded {branch} to {}", &fetch_head[..12.min(fetch_head.len())]))
+            let range = format!("{branch}..{fetch_head}");
+            match crate::exec::git::log_oneline(source_path, &range) {
+                Ok(log) if !log.trim().is_empty() => {
+                    Ok(format!("Would fast-forward {branch}. Commits to be merged:\n{log}"))
+                }
+                _ => Ok("No new commits to merge.".to_string()),
+            }
         } else {
-            // Non-fast-forward: rebase requires a work tree
-            let is_bare = crate::exec::git::is_bare(source_path)?;
-            if is_bare {
-                return Err(JigError::Command {
-                    context: "merge rebase".to_string(),
-                    detail: "History has diverged (not a fast-forward) and source repo is bare.\n\
-                         To resolve: run `jig sync` to pull upstream changes into the jig, \
-                         rebase inside the jig, then retry `jig merge`."
-                        .to_string(),
-                });
-            }
-
-            let result = crate::exec::run_unchecked(
-                "git",
-                &["rebase", "--onto", branch, branch, "FETCH_HEAD"],
-                Some(source_path),
-            )?;
-
-            if result.status.success() {
-                let head = crate::exec::git::rev_parse(source_path, "HEAD")
-                    .unwrap_or_else(|_| "unknown".to_string());
-                Ok(format!("Rebased onto {branch}. New HEAD: {head}"))
-            } else {
-                let _ = crate::exec::run_unchecked("git", &["rebase", "--abort"], Some(source_path));
-                let stderr = String::from_utf8_lossy(&result.stderr);
-                Err(JigError::Command {
-                    context: "merge rebase".to_string(),
-                    detail: format!(
-                        "Rebase failed (conflicts?). Aborted.\n{}",
-                        stderr.trim()
-                    ),
-                })
-            }
+            Ok(format!(
+                "Diverged — would not merge.\n\
+                 {branch} has diverged from the jig copy and cannot be fast-forwarded."
+            ))
         }
+    } else if is_ff {
+        // Fast-forward: just advance the branch ref (works for bare and non-bare repos)
+        let refname = format!("refs/heads/{branch}");
+        crate::exec::git::update_ref(source_path, &refname, &fetch_head)?;
+        Ok(format!("Fast-forwarded {branch} to {}", &fetch_head[..12.min(fetch_head.len())]))
+    } else {
+        // Diverged history: jig merge is fast-forward-only, so we refuse and
+        // hand the user the information needed to resolve it manually.
+        Err(JigError::Command {
+            context: format!("merge from jig \"{jig_name}\""),
+            detail: format!(
+                "Cannot fast-forward {branch}: history has diverged between the source \
+                 repo and the jig copy.\n\
+                 jig merge only fast-forwards; it will not rebase or create a merge commit.\n\
+                 To resolve, either:\n  \
+                 - run `jig sync {jig_name} [--repo <repo>]` to pull the source's commits \
+                 into the jig, rebase inside the VM, then retry `jig merge`; or\n  \
+                 - merge manually between the two repos:\n    \
+                 jig copy:   {}\n    \
+                 source repo: {}",
+                jig_repo_path.display(),
+                source_path.display(),
+            ),
+        })
     }
 }
 

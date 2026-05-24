@@ -776,6 +776,88 @@ fn test_merge_dry_run_does_not_modify_source() {
 }
 
 #[test]
+fn test_merge_diverged_history_is_rejected() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "merge-diverged", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/merge-diverged/repos/writable/fixture-repo");
+
+    // Diverge the histories: a different commit on main in each repo, both
+    // descending from the same base. Neither tip is an ancestor of the other.
+    add_commit(&source, "upstream.txt", "upstream change\n", "upstream work");
+    add_commit(&jig_repo, "agent.txt", "agent change\n", "agent work");
+
+    let source_before = branch_oid(&source, "main");
+
+    // Merge must fail (non-zero exit) and print the diverged hint on stderr.
+    jig_cmd(root.path(), mount.path())
+        .args(["merge", "merge-diverged"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("history has diverged"))
+        .stderr(predicate::str::contains("jig sync merge-diverged"))
+        .stderr(predicate::str::contains(jig_repo.display().to_string()))
+        .stderr(predicate::str::contains(source.display().to_string()));
+
+    // The source main ref must be unchanged.
+    assert_eq!(
+        branch_oid(&source, "main"),
+        source_before,
+        "source main must not move when merge is rejected for divergence"
+    );
+}
+
+#[test]
+fn test_merge_dry_run_diverged_reports_divergence() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "merge-dry-div", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/merge-dry-div/repos/writable/fixture-repo");
+
+    add_commit(&source, "upstream.txt", "upstream change\n", "upstream work");
+    add_commit(&jig_repo, "agent.txt", "agent change\n", "agent work");
+
+    let source_before = branch_oid(&source, "main");
+
+    // Dry run on diverged history: exits 0 (preview), reports divergence,
+    // modifies nothing.
+    jig_cmd(root.path(), mount.path())
+        .args(["merge", "merge-dry-div", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Dry run"))
+        .stdout(predicate::str::contains("Diverged — would not merge"));
+
+    assert_eq!(
+        branch_oid(&source, "main"),
+        source_before,
+        "dry-run on diverged history must not modify source"
+    );
+}
+
+#[test]
 fn test_merge_nonexistent_jig() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();

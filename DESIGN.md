@@ -395,12 +395,6 @@ The check compares all local branches against all source branches in a single
 handles out-of-band merges (cherry-picks, manual pushes) because it checks
 commit reachability, not tool metadata.
 
-**Rebase caveat**: after a `jig merge` that rebases (non-fast-forward), the
-source repo has rebased copies under new OIDs. The original commits in the jig
-are not ancestors of the copies and will appear as unmerged. Running `jig sync`
-after merge pulls the rebased result back into the jig, resolving this.
-Alternatively, use `--force`.
-
 ## Attaching a VM
 
 ```
@@ -527,11 +521,15 @@ one workspace, it is used automatically. When multiple repos or workspaces
 exist, the flags are required and the command errors with a list of available
 options if they are omitted.
 
-Merge always rebases: the workspace's revisions are rebased onto the tip of
-`<target-branch>` (default: `main`) in the source repo. The result is left as
-a ref for user inspection — the target branch is **not** auto-advanced and the
-workspace is **not** auto-deleted. This gives the user a chance to review the
-rebased result before advancing the branch themselves.
+Merge is **fast-forward-only**. If the jig copy's `<target-branch>` (default:
+`main`) is a strict descendant of the source repo's `<target-branch>`, the
+source branch ref is advanced to the fetched head. If the histories have
+diverged — the source branch is not an ancestor of the fetched head — merge
+does **not** rebase or create a merge commit. It refuses, modifies nothing, and
+**exits non-zero**, printing a hint that names both repo paths (for a manual
+merge) and suggests running `jig sync <jig> [--repo <repo>]` to pull the
+source's commits into the jig, rebasing inside the VM, then retrying
+`jig merge`.
 
 **Design principle**: the source relationship lives only in jig metadata
 (`meta/<jig-name>.toml`), never in the jig copy's git config. The merge
@@ -539,7 +537,7 @@ command reads the source path from metadata and operates on the source repo
 directly, leaving the jig copy unmodified.
 
 **Visibility requirement**: The merge operates at the git level (temporary
-remote, fetch, rebase). In a colocated jj repo, jj automatically exports
+remote, fetch, fast-forward). In a colocated jj repo, jj automatically exports
 revisions to git on every operation, so agent work is normally visible to git
 without extra steps. However, only commits that are reflected in git refs are
 fetchable. If an agent has uncommitted working-copy changes or jj revisions
@@ -554,28 +552,27 @@ Steps:
    unique name (e.g., `jig-merge-<jig-name>-<pid>`, pointing at
    `<jig-root>/data/<jig-name>/repos/writable/<repo-name>/`).
 4. Fetch the workspace's revisions from the jig copy into the source repo.
-5. Rebase the fetched revisions onto the tip of `<target-branch>`.
+5. If the source `<target-branch>` is an ancestor of the fetched head,
+   fast-forward the source branch ref to the fetched head. Otherwise (diverged
+   history), refuse: print the hint and exit non-zero (see above).
 6. Remove the temporary remote from the source repo.
-7. Print the resulting ref so the user can inspect before advancing the branch.
 
-If step 5 fails (e.g., conflicts during rebase), the command aborts, removes
-the temporary remote, and reports the conflict. The jig workspace is not
-deleted, allowing the user to resolve the issue (either manually in the source
-repo or by sending the agent back to fix conflicts).
+The diverged case modifies no refs; the only successful, ref-changing outcome
+is a fast-forward.
 
 **Dry run**: With `--dry-run`, the command performs steps 1-4 (fetch into the
-source repo) and prints which revisions would be rebased onto which branch,
-without actually performing the rebase. The temporary remote is removed and
-no refs are modified. This lets the user preview the merge before committing
-to it.
+source repo) and then reports the outcome without modifying any refs: either
+"would fast-forward `<target-branch>`" with the list of commits, or "Diverged —
+would not merge" when the histories have diverged. The temporary remote is
+removed. Dry run always exits 0, since it is only a preview.
 
 **Freshness**: The command operates on whatever state `<target-branch>` is in
-at the time of merge. If the source repo's main has advanced since the jig
-was created, the rebase will incorporate those changes. If the workspace
-changes conflict with newer upstream work, the rebase fails and the user must
-resolve this — either by running `jig sync` to pull upstream changes into
-the jig copy and having the agent rebase, or by resolving manually in the
-source repo.
+at the time of merge. Because merge is fast-forward-only, if the source's
+`<target-branch>` has advanced since the jig was created the histories will
+have diverged and the merge is refused. The remedy is to run `jig sync` to
+pull the upstream commits into the jig copy, have the agent rebase the
+workspace onto the updated branch inside the VM, then retry `jig merge`, which
+can then fast-forward.
 
 **Multi-repo jigs**: Merges are per-repo. A jig with multiple writable
 repos is merged one repo at a time, each with its own `jig merge` invocation.
@@ -684,7 +681,7 @@ required — progress is observable as long as the agent commits to the jj repo.
 | `jig status <name>`   | Show detailed jig status and repo paths         |
 | `jig attach <b> <vm>` | Attach a VM to a jig                            |
 | `jig detach <b>`      | Detach VM from a jig                           |
-| `jig merge <name>`    | Rebase workspace changes into source repo         |
+| `jig merge <name>`    | Fast-forward source repo to the jig's commits     |
 | `jig sync <name>`     | Pull upstream changes into jig repo copy        |
 
 All commands that produce output support `--format json` for machine-readable
