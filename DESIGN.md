@@ -577,6 +577,25 @@ fetchable. If an agent has uncommitted working-copy changes or jj revisions
 that have not been exported to git (e.g., due to a non-colocated configuration),
 those changes will not be included in the merge.
 
+**Unbookmarked-work warning**: Merge fetches the jig copy's branches
+(`refs/heads/*`, which jj exports from its bookmarks); `git fetch` transfers
+branches, not arbitrary commits, so committed work on no bookmark has no branch
+ref to fetch and is left behind. This is the "I committed in jj but never
+advanced a bookmark, so merge did nothing" trap, and it is independent of
+whether the agent used a separate jj workspace. (Branch *selection* is a
+separate, pre-existing concern: `resolve_fetch_head` resolves the fetched head
+via `<remote>/HEAD`/`FETCH_HEAD` rather than `<remote>/<branch>`, which git can
+point at a non-target branch when the jig copy's detached HEAD coincides with
+one.) After the merge, if jj is available, merge runs
+`mutable() ~ ::bookmarks() ~ empty() ~ working_copies()` against the jig copy
+and, when it is non-empty, prints an advisory warning listing those commits and
+suggesting `jj bookmark set <branch> -r <rev>`. The `~ working_copies()` term
+keeps the ordinary mid-edit working copy from tripping the warning. This is
+advisory only: it never fails the merge, and a failed check degrades to no
+warning. Note the contrast with destroy, which *blocks* on the same unbookmarked
+work rather than merely warning — merge cannot carry it, but destroy must not
+lose it.
+
 Steps:
 1. Read `meta/<jig-name>.toml` to find the source path for the specified
    repo.

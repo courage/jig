@@ -171,9 +171,10 @@ Every plain-git fixture causes `jj git export`/`import` to short-circuit to
 `Ok(false)` (no `.jj` dir), so jj-dependent behaviour would go untested.
 `create_jj_fixture_repo` builds a real colocated repo (`jj git init --colocate` on a
 git repo with one commit) — exactly what `jig create` produces. It drives the
-jj-specific paths: merge's `jj git export` → git ref → fast-forward; destroy's
-unmerged-work check against real bookmarks; and `status` / `list --verbose` progress
-against a real workspace with a known number of commits.
+jj-specific paths: merge's `jj git export` → git ref → fast-forward and its
+anonymous-work warning; destroy's unmerged-work check against real bookmarks; and
+`status` / `list --verbose` progress against a real workspace with a known number of
+commits.
 
 Destroy's check on a colocated repo is jj-native, not git-only: it lists committed
 work via the revset
@@ -255,6 +256,11 @@ fake VMM; a test that resolves config injects a `ConfigEnv`.
 - **Merge**: fast-forward advances the source ref; diverged history is rejected
   non-zero with a hint naming both repo paths and leaving the source unchanged;
   `--dry-run` previews both cases and modifies nothing (merge is fast-forward-only).
+  Committed work on no bookmark yields an advisory `warning` (merge stays a no-op
+  and still succeeds), which clears once the work is bookmarked
+  (`test_jj_merge_warns_about_unbookmarked_work`). An ordinary mid-edit working
+  copy must NOT warn — the revset excludes `working_copies()`
+  (`test_jj_merge_no_warning_for_mid_edit_working_copy`).
 - **Crash recovery**: the `JIG_FAULT_INJECT` tests prove attach and destroy recover
   correctly after a real mid-operation abort (including stopping an orphaned VM).
 - **jj progress + degradation**: exact workspace/revision/changed-file/insertion/

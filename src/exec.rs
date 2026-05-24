@@ -251,18 +251,43 @@ pub mod jj {
     /// git fallback ([`git::log_local_only`]) is config-independent too; this
     /// matches that safety property.
     ///
-    /// The caller must have already fetched `remote` into `repo` and run
-    /// [`git_import`] so the source's bookmarks are visible to jj. Errors are
-    /// propagated (not degraded): a failed query must not be read as "clean".
+    /// The caller must have already fetched `remote` into `repo` (e.g. via
+    /// `with_temp_jj_remote`) so the source's bookmarks are visible to jj.
+    /// Errors are propagated (not degraded): a failed query must not be read as
+    /// "clean".
     pub fn log_unmerged(repo: &Path, remote: &str) -> Result<String, JigError> {
         let revset = format!(
             "::visible_heads() ~ ::remote_bookmarks(remote=exact:{remote:?}) ~ empty()"
         );
+        log_revset(repo, &revset)
+    }
+
+    /// List committed jj work in `repo` that is on no local bookmark —
+    /// "anonymous" commits `jig merge` cannot move (merge only fast-forwards a
+    /// bookmark, and only bookmarked work has a git ref to merge). Returns one
+    /// short line per commit; empty when all committed work is bookmarked.
+    ///
+    /// `~ working_copies()` excludes every workspace's `@`, so the ordinary
+    /// mid-edit state (a non-empty, unbookmarked working copy) does not trip the
+    /// warning on every merge — only committed work left off all bookmarks does.
+    /// (Destroy must NOT make this exclusion: a dirty `@` is real work to guard.)
+    /// Errors are propagated; merge degrades a failure to "no warning" since the
+    /// warning is advisory, not a safety gate.
+    pub fn log_anonymous(repo: &Path) -> Result<String, JigError> {
+        log_revset(repo, "mutable() ~ ::bookmarks() ~ empty() ~ working_copies()")
+    }
+
+    /// Run `jj log` over `revset`, rendering one commit per line as
+    /// `<short-change-id> <first-description-line>`, and return the trimmed
+    /// output. Shared by the committed-work queries above.
+    fn log_revset(repo: &Path, revset: &str) -> Result<String, JigError> {
+        // `change_id.shortest(8)` gives a stable, copy-pasteable prefix; the
+        // first description line keeps each entry to one line.
         let template =
             "change_id.shortest(8) ++ \" \" ++ description.first_line() ++ \"\\n\"";
         let out = run(
             &jj_bin(),
-            &["log", "--no-graph", "-r", &revset, "-T", template],
+            &["log", "--no-graph", "-r", revset, "-T", template],
             Some(repo),
         )?;
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())

@@ -12,6 +12,10 @@ struct MergeOutput {
     repo: String,
     dry_run: bool,
     summary: String,
+    /// Advisory warning about committed work on no bookmark, which merge cannot
+    /// carry out. `None` when everything committed is bookmarked (or jj is
+    /// unavailable to check).
+    warning: Option<String>,
 }
 
 impl CommandOutput for MergeOutput {
@@ -22,6 +26,9 @@ impl CommandOutput for MergeOutput {
             println!("Merged from jig \"{}\" repo \"{}\":", self.jig, self.repo);
         }
         println!("{}", self.summary);
+        if let Some(warning) = &self.warning {
+            eprintln!("\n{warning}");
+        }
     }
 
     fn to_json(&self) -> serde_json::Value {
@@ -30,6 +37,7 @@ impl CommandOutput for MergeOutput {
             "repo": self.repo,
             "dry_run": self.dry_run,
             "summary": self.summary,
+            "warning": self.warning,
         })
     }
 }
@@ -77,7 +85,8 @@ fn merge_locked(
     let paths = JigPaths::new(&config.root, name);
     let jig_repo_path = paths.repos_writable.join(&repo.name);
 
-    if crate::exec::jj::git_export(&jig_repo_path)? {
+    let jj_available = crate::exec::jj::git_export(&jig_repo_path)?;
+    if jj_available {
         tracing::info!(jig = name, repo = %repo.name, "exported jj bookmarks to git");
     }
 
@@ -88,6 +97,17 @@ fn merge_locked(
         &format!("jig-merge-{name}"),
         |remote| do_merge(name, &source_path, &jig_repo_path, remote, branch, dry_run),
     )?;
+
+    // Warn about committed work that is on no bookmark: merge only fast-forwards
+    // a bookmark, so anonymous commits are silently left behind. This is the
+    // exact "I committed in jj but forgot to advance a bookmark, so merge did
+    // nothing" trap — surface it instead of letting it pass unnoticed. Advisory
+    // only: a failed check degrades to no warning and never fails the merge.
+    let warning = if jj_available {
+        anonymous_work_warning(&jig_repo_path, branch)
+    } else {
+        None
+    };
 
     // Update metadata
     if !dry_run {
@@ -107,9 +127,50 @@ fn merge_locked(
         repo: repo.name.clone(),
         dry_run,
         summary,
+        warning,
     };
     output.print(format);
     Ok(())
+}
+
+/// Build the advisory warning for committed jj work on no bookmark, or `None`
+/// when there is none. Best-effort: a failed jj query is logged and treated as
+/// "no warning" so it can never fail an otherwise-successful merge.
+fn anonymous_work_warning(jig_repo_path: &std::path::Path, branch: &str) -> Option<String> {
+    let anonymous = match crate::exec::jj::log_anonymous(jig_repo_path) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not check for unbookmarked jj work");
+            return None;
+        }
+    };
+    if anonymous.is_empty() {
+        return None;
+    }
+
+    let count = anonymous.lines().count();
+    let listed: Vec<_> = anonymous.lines().map(|l| format!("    {l}")).collect();
+    // The first anonymous change is a concrete example for the `jj bookmark set`
+    // hint; fall back to `@` if we cannot parse a change id out.
+    let example_rev = anonymous
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().next())
+        .unwrap_or("@");
+    let (noun, verb) = if count == 1 {
+        ("change is", "was")
+    } else {
+        ("changes are", "were")
+    };
+    Some(format!(
+        "Warning: {count} committed {noun} on no bookmark and {verb} not merged:\n\
+         {}\n\
+         jig merge fetches the jig's bookmarks (git branches); work on no bookmark has no \
+         branch to fetch, so it is left behind. Bookmark it and re-run merge to include it, \
+         e.g.:\n    \
+         jj bookmark set {branch} -r {example_rev}",
+        listed.join("\n"),
+    ))
 }
 
 fn do_merge(

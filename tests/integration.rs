@@ -1615,6 +1615,119 @@ fn test_jj_merge_exports_bookmark_and_fast_forwards() {
 }
 
 #[test]
+fn test_jj_merge_warns_about_unbookmarked_work() {
+    // Covers: merge warns when the jig holds committed work on no bookmark.
+    // This is the "committed in jj but forgot to advance the bookmark" trap —
+    // merge is a no-op (nothing bookmarked to fast-forward) but must not let the
+    // anonymous work pass silently. Warning is advisory; merge still succeeds.
+    //
+    // Two independent jigs (no re-bookmarking after a merge): interleaving the
+    // jig process's jj calls with the `jj()` helper on one colocated working
+    // copy is racy, so each scenario does its jj setup once, up front.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let iso_home = root.path().join(".jig-jj-home");
+
+    // --- Scenario A: anonymous work → no-op merge + warning. ---
+    let source_a = create_jj_fixture_repo(fixtures.path());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-warn", "--repo", &format!("{}:rw", source_a.display())])
+        .assert()
+        .success();
+    let jig_a = root.path().join("data/jj-warn/repos/writable/jj-fixture-repo");
+    // Commit work in the default workspace but never advance the `main`
+    // bookmark, exactly like forgetting to bookmark. merge fetches only branches
+    // (bookmarks), so this work has no ref to fetch and is left behind — the
+    // jig's detached git HEAD pointing at it is irrelevant. `main` stays at init.
+    std::fs::write(jig_a.join("wip.txt"), "unbookmarked agent work\n").unwrap();
+    jj(&jig_a, &["describe", "-m", "unbookmarked committed work"]);
+    jj(&jig_a, &["new"]);
+
+    // Human output: merge succeeds (carrying nothing new) and emits the advisory
+    // warning on stderr. (Isolated jj config: the warning runs a `mutable()`
+    // revset — see jig_cmd_jj_isolated.)
+    jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
+        .args(["merge", "jj-warn"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("on no bookmark"))
+        .stderr(predicate::str::contains("jj bookmark set main"));
+
+    // JSON: the structured `warning` field carries the advisory.
+    let out = jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
+        .args(["--format", "json", "merge", "jj-warn"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "merge failed: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let warning = v["warning"].as_str().expect("warning field present");
+    assert!(warning.contains("on no bookmark"), "got: {warning}");
+    assert!(warning.contains("jj bookmark set main"), "got: {warning}");
+
+    // --- Scenario B: same work but bookmarked onto main → FF, no warning. ---
+    let source_b = create_jj_fixture_repo(&fixtures.path().join("b"));
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-clean", "--repo", &format!("{}:rw", source_b.display())])
+        .assert()
+        .success();
+    let jig_b = root.path().join("data/jj-clean/repos/writable/jj-fixture-repo");
+    std::fs::write(jig_b.join("wip.txt"), "bookmarked agent work\n").unwrap();
+    jj(&jig_b, &["describe", "-m", "bookmarked work"]);
+    jj(&jig_b, &["bookmark", "set", "main", "-r", "@"]);
+    jj(&jig_b, &["new"]);
+
+    let out = jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
+        .args(["--format", "json", "merge", "jj-clean"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "merge failed: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["warning"].is_null(), "no warning when bookmarked: {}", v["warning"]);
+    assert!(
+        v["summary"].as_str().unwrap().contains("Fast-forwarded"),
+        "got: {}",
+        v["summary"]
+    );
+}
+
+#[test]
+fn test_jj_merge_no_warning_for_mid_edit_working_copy() {
+    // Regression for the merge warning's `~ working_copies()` term: an ordinary
+    // mid-edit working copy (non-empty, unbookmarked `@`, with no separate
+    // committed-but-unbookmarked stack) must NOT trip the advisory warning, or
+    // the warning would fire on nearly every merge and be trained away.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let iso_home = root.path().join(".jig-jj-home");
+    let source = create_jj_fixture_repo(fixtures.path());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-midedit", "--repo", &format!("{}:rw", source.display())])
+        .assert()
+        .success();
+    let jig_repo = root.path().join("data/jj-midedit/repos/writable/jj-fixture-repo");
+
+    // Dirty the working copy but make no commit and set no bookmark: `@` is the
+    // only off-bookmark, non-empty commit — exactly the case `working_copies()`
+    // must exclude. (jj auto-snapshots `@` on the next jj invocation.)
+    std::fs::write(jig_repo.join("scratch.txt"), "work in progress\n").unwrap();
+
+    let out = jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
+        .args(["--format", "json", "merge", "jj-midedit"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "merge failed: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        v["warning"].is_null(),
+        "mid-edit working copy must not warn: {}",
+        v["warning"]
+    );
+}
+
+#[test]
 fn test_jj_destroy_blocked_by_unmerged_bookmark() {
     // Covers: destroy's unmerged-work check against real jj bookmarks where
     // `jj git export` succeeds and reveals unmerged work → blocked with
