@@ -86,17 +86,14 @@ fn destroy_locked(
             // rather than trust the git-only view.
             let unmerged = if is_jj {
                 if crate::exec::jj::git_export(&jig_repo_path)? {
-                    helpers::with_temp_remote(
+                    // Fetch the source through a jj-owned temp remote so its
+                    // bookmarks are visible to the revset and are forgotten on
+                    // cleanup (no `<bookmark>@jig-check-*` residue in jj).
+                    helpers::with_temp_jj_remote(
                         &jig_repo_path,
                         &source_path.to_string_lossy(),
                         "jig-check",
-                        |remote| {
-                            crate::exec::git::fetch_remote(&jig_repo_path, remote)?;
-                            // Make the fetched source bookmarks visible to jj so
-                            // the revset can exclude already-merged work.
-                            crate::exec::jj::git_import(&jig_repo_path)?;
-                            crate::exec::jj::log_unmerged(&jig_repo_path, remote)
-                        },
+                        |remote| crate::exec::jj::log_unmerged(&jig_repo_path, remote),
                     )?
                 } else {
                     return Err(JigError::Command {

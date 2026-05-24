@@ -213,10 +213,44 @@ pub mod helpers {
         f: impl FnOnce(&str) -> Result<T, JigError>,
     ) -> Result<T, JigError> {
         let remote_name = format!("{prefix}-{}", std::process::id());
+        // PIDs recycle: a prior run that crashed between add and remove can
+        // leave a same-named remote that would make `add_remote` fail. Clear any
+        // residue first (best-effort; absent remote is not an error worth
+        // surfacing).
+        let _ = crate::exec::git::remove_remote(repo, &remote_name);
         crate::exec::git::add_remote(repo, &remote_name, remote_url)?;
         let result = f(&remote_name);
         if let Err(e) = crate::exec::git::remove_remote(repo, &remote_name) {
             tracing::warn!(error = %e, "failed to remove temp remote");
+        }
+        result
+    }
+
+    /// Like [`with_temp_remote`], but adds, fetches, and removes the remote
+    /// through jj. The closure receives the remote name with the source's
+    /// bookmarks already fetched and visible to jj as `<bookmark>@<remote>`.
+    ///
+    /// Use this (not `with_temp_remote` + `jj git import`) when the closure
+    /// needs the source's bookmarks visible to jj: `jj git remote remove`
+    /// forgets the fetched remote-tracking bookmarks on cleanup, so the check
+    /// leaves no residue in jj's view. Caller must have established jj is
+    /// available (e.g. via a successful `jj git export`). Cleanup runs even if
+    /// the closure errors.
+    pub fn with_temp_jj_remote<T>(
+        repo: &std::path::Path,
+        remote_url: &str,
+        prefix: &str,
+        f: impl FnOnce(&str) -> Result<T, JigError>,
+    ) -> Result<T, JigError> {
+        let remote_name = format!("{prefix}-{}", std::process::id());
+        // PIDs recycle: clear any same-named remote left by a crashed prior run
+        // before adding (best-effort; absent remote is not a meaningful error).
+        let _ = crate::exec::jj::git_remote_remove(repo, &remote_name);
+        crate::exec::jj::git_remote_add(repo, &remote_name, remote_url)?;
+        let result =
+            crate::exec::jj::git_fetch_remote(repo, &remote_name).and_then(|()| f(&remote_name));
+        if let Err(e) = crate::exec::jj::git_remote_remove(repo, &remote_name) {
+            tracing::warn!(error = %e, "failed to remove temp jj remote");
         }
         result
     }

@@ -1453,6 +1453,29 @@ fn jj_config_file(repo: &Path) -> std::path::PathBuf {
     cfg
 }
 
+/// Like [`jj`] but returns stdout (asserting success), for inspecting jj state.
+fn jj_capture(repo: &Path, args: &[&str]) -> String {
+    let cfg = jj_config_file(repo);
+    let iso_home = repo.join(".jj-test-home");
+    std::fs::create_dir_all(&iso_home).unwrap();
+    let out = std::process::Command::new("jj")
+        .args(args)
+        .current_dir(repo)
+        .env("HOME", &iso_home)
+        .env("XDG_CONFIG_HOME", &iso_home)
+        .env("JJ_CONFIG", &cfg)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "jj {:?} failed in {}: {}",
+        args,
+        repo.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
 /// Create a git repo AND colocate jj on top of it, mirroring what `jig create`
 /// produces for a writable repo. Returns the repo path. The repo has one
 /// initial git commit on `main`, then `jj git init --colocate` is run so the
@@ -1783,6 +1806,14 @@ fn test_jj_destroy_blocked_by_unbookmarked_commit() {
     assert!(
         root.path().join("data/jj-unbookmarked").exists(),
         "block must not delete anything"
+    );
+
+    // The jj-owned temp remote must leave no residue: after the check, no
+    // `<bookmark>@jig-check-*` remote bookmark may linger in jj's view.
+    let remotes = jj_capture(&jig_repo, &["bookmark", "list", "--all-remotes"]);
+    assert!(
+        !remotes.contains("jig-check"),
+        "temp jj remote bookmarks should be forgotten, got:\n{remotes}"
     );
 
     // --force overrides and destroys the jig.

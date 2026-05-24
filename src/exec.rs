@@ -288,6 +288,29 @@ pub mod jj {
             }
         }
     }
+
+    /// Add a Git remote through jj (`jj git remote add`). Unlike a bare
+    /// `git remote add`, the remote and any bookmarks a later fetch creates are
+    /// tracked by jj, so [`git_remote_remove`] can forget them cleanly. Errors
+    /// are propagated (the caller has already established jj is available).
+    pub fn git_remote_add(repo: &Path, name: &str, url: &str) -> Result<(), JigError> {
+        run(&jj_bin(), &["git", "remote", "add", name, url], Some(repo)).map(|_| ())
+    }
+
+    /// Fetch a single jj-managed remote (`jj git fetch --remote <name>`),
+    /// creating its remote-tracking bookmarks (`<bookmark>@<name>`) in jj.
+    pub fn git_fetch_remote(repo: &Path, remote: &str) -> Result<(), JigError> {
+        run(&jj_bin(), &["git", "fetch", "--remote", remote], Some(repo)).map(|_| ())
+    }
+
+    /// Remove a jj-managed Git remote (`jj git remote remove`). This removes the
+    /// underlying git remote *and forgets its remote-tracking bookmarks*, so a
+    /// temporary fetch leaves no `<bookmark>@<remote>` residue in jj's view —
+    /// the reason the destroy check manages its remote through jj rather than
+    /// fetching with git and importing.
+    pub fn git_remote_remove(repo: &Path, name: &str) -> Result<(), JigError> {
+        run(&jj_bin(), &["git", "remote", "remove", name], Some(repo)).map(|_| ())
+    }
 }
 
 /// Tri-state VM unit status.

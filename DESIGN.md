@@ -391,13 +391,19 @@ How the check is run depends on whether jj is colocated and available:
 - **Plain-git repo** (no `.jj/`): compare git branches — list commits reachable
   from the jig's local branches but not from the source
   (`git log --branches --not --remotes=<source>`).
-- **Colocated repo, jj available**: query jj directly. After fetching the
-  source and `jj git import`, list mutable, non-empty commits not in the
-  ancestry of any source bookmark
-  (`mutable() ~ ::remote_bookmarks(remote=exact:"<source>") ~ empty()`). This
-  sees committed-but-unbookmarked work and uncommitted working-copy changes
-  (which jj auto-commits), neither of which the git-only check can see. `jj git
-  export` is run first and doubles as the availability probe.
+- **Colocated repo, jj available**: query jj directly. The source is fetched
+  through a temporary jj-managed remote (`jj git remote add` / `jj git fetch`),
+  then the check lists non-empty commits reachable from any visible head that
+  are not in the ancestry of any source bookmark
+  (`::visible_heads() ~ ::remote_bookmarks(remote=exact:"<source>") ~ empty()`).
+  This sees committed-but-unbookmarked work and uncommitted working-copy changes
+  (which jj auto-commits), neither of which the git-only check can see. The
+  revset is deliberately config-independent — it does **not** use `mutable()`,
+  because `mutable()` is driven by the host's `immutable_heads()` config and an
+  overly-broad setting would shrink it and let this irreversible gate under-
+  report. The remote is removed with `jj git remote remove`, which also forgets
+  the fetched remote-tracking bookmarks, so the check leaves no residue in jj's
+  view. `jj git export` is run first and doubles as the availability probe.
 - **Colocated repo, jj unavailable** (jj not installed, or `jj git export`
   failed): the git-only view may look clean while unbookmarked or uncommitted
   jj work is present, and there is no way to verify from the host. Destroy is
