@@ -1623,9 +1623,12 @@ fn test_jj_destroy_blocked_by_unmerged_bookmark() {
         "bookmark should be exported to a git ref"
     );
 
-    // Destroy without --force is blocked: real unmerged work was revealed
-    // through the jj→git export boundary.
-    jig_cmd(root.path(), mount.path())
+    // Destroy without --force is blocked: real unmerged work was revealed by
+    // the jj-native unmerged-work check. (Isolated jj config: the check runs a
+    // `mutable()` revset, which depends on jj's trunk()/immutable_heads() — see
+    // jig_cmd_jj_isolated.)
+    let iso_home = root.path().join(".jig-jj-home");
+    jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
         .args(["destroy", "jj-destroy"])
         .assert()
         .failure()
@@ -1678,8 +1681,11 @@ fn test_jj_destroy_allowed_after_merge() {
         .success()
         .stdout(predicate::str::contains("Fast-forwarded"));
 
-    // Destroy WITHOUT --force succeeds: nothing is unmerged.
-    jig_cmd(root.path(), mount.path())
+    // Destroy WITHOUT --force succeeds: nothing is unmerged. (Isolated jj
+    // config: the jj-native check runs a `mutable()` revset — see
+    // jig_cmd_jj_isolated.)
+    let iso_home = root.path().join(".jig-jj-home");
+    jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
         .args(["destroy", "jj-merged"])
         .assert()
         .success();
@@ -1718,7 +1724,7 @@ fn test_jj_destroy_blocked_when_export_fails() {
         .args(["destroy", "jj-broken"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("jj git export failed"));
+        .stderr(predicate::str::contains("jj changes cannot be verified"));
 
     // Still present; --force overrides the blocked check.
     assert!(root.path().join("data/jj-broken").exists());
@@ -1727,6 +1733,152 @@ fn test_jj_destroy_blocked_when_export_fails() {
         .assert()
         .success();
     assert!(!root.path().join("data/jj-broken").exists());
+}
+
+#[test]
+fn test_jj_destroy_blocked_by_unbookmarked_commit() {
+    // Regression: committed jj work that was never put on a bookmark has no git
+    // ref, so the git-only unmerged-work check (git refs == exported bookmarks)
+    // cannot see it. The jj-native check must catch it so destroy refuses to
+    // silently discard it. This is the exact "merge is a no-op, then destroy
+    // drops everything" data-loss scenario the check exists to prevent.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_jj_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-unbookmarked", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/jj-unbookmarked/repos/writable/jj-fixture-repo");
+
+    // Agent commits real work but never advances a bookmark: `main` stays at the
+    // initial commit, so nothing is exported to a git ref beyond it.
+    std::fs::write(jig_repo.join("wip.txt"), "unbookmarked agent work\n").unwrap();
+    jj(&jig_repo, &["describe", "-m", "committed but unbookmarked"]);
+    jj(&jig_repo, &["new"]);
+
+    // Sanity: the work is genuinely invisible to git — `main` is the only branch
+    // and it has not moved, so a git-branch comparison would see nothing.
+    let main_oid = git_ref_oid(&jig_repo, "refs/heads/main").unwrap();
+    assert_eq!(
+        main_oid,
+        branch_oid(&source, "main"),
+        "main must be unmoved, so the commit is reachable from no git ref"
+    );
+
+    // Destroy without --force must be blocked by the jj-native check.
+    let iso_home = root.path().join(".jig-jj-home");
+    jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
+        .args(["destroy", "jj-unbookmarked"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unmerged work"))
+        .stderr(predicate::str::contains("To force destroy"));
+    assert!(
+        root.path().join("data/jj-unbookmarked").exists(),
+        "block must not delete anything"
+    );
+
+    // --force overrides and destroys the jig.
+    jig_cmd(root.path(), mount.path())
+        .args(["destroy", "jj-unbookmarked", "--force"])
+        .assert()
+        .success();
+    assert!(!root.path().join("data/jj-unbookmarked").exists());
+}
+
+#[test]
+fn test_jj_destroy_blocked_despite_hostile_immutable_heads() {
+    // The destroy gate must be config-INDEPENDENT. destroy runs jj against the
+    // host's config; a broad `immutable_heads()` would shrink `mutable()` to
+    // nothing. The gate uses `::visible_heads()`, not `mutable()`, so
+    // unbookmarked work is still found and destroy still blocks even when the
+    // host config marks everything immutable. With a `mutable()`-based revset
+    // this destroy would have *succeeded* and deleted the work.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_jj_fixture_repo(fixtures.path());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-immutable", "--repo", &format!("{}:rw", source.display())])
+        .assert()
+        .success();
+    let jig_repo = root.path().join("data/jj-immutable/repos/writable/jj-fixture-repo");
+
+    // Committed, unbookmarked work.
+    std::fs::write(jig_repo.join("wip.txt"), "unbookmarked work\n").unwrap();
+    jj(&jig_repo, &["describe", "-m", "unbookmarked committed work"]);
+    jj(&jig_repo, &["new"]);
+
+    // Pre-write the jj config that jig's destroy subprocess will read, so
+    // jig_cmd_jj_isolated does not overwrite it with the default. The
+    // revset-alias form is the one that actually drives `mutable()` in jj 0.38.
+    let iso_home = root.path().join(".jig-jj-home");
+    std::fs::create_dir_all(&iso_home).unwrap();
+    std::fs::write(
+        iso_home.join("jj-config.toml"),
+        "[user]\nname = \"Test\"\nemail = \"test@test.com\"\n\
+         [revset-aliases]\n\"immutable_heads()\" = \"all()\"\n",
+    )
+    .unwrap();
+
+    // Destroy without --force must still block on the unbookmarked work.
+    jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
+        .args(["destroy", "jj-immutable"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unmerged work"));
+    assert!(
+        root.path().join("data/jj-immutable").exists(),
+        "destroy must not delete work hidden behind a broad immutable_heads()"
+    );
+}
+
+#[test]
+fn test_jj_destroy_blocked_on_jjless_host_when_colocated() {
+    // A jig is colocated (jj was available at create time) but destroy runs on a
+    // host without jj (simulated via JIG_JJ_BIN pointing at a nonexistent
+    // binary). The host cannot verify jj state, and `.jj/` is detectable without
+    // the jj binary, so destroy must refuse rather than trust the git-only view
+    // — which could be clean while unbookmarked/uncommitted jj work exists.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_jj_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-nohost", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/jj-nohost/repos/writable/jj-fixture-repo");
+    assert!(jig_repo.join(".jj").exists(), "jig copy is colocated");
+
+    // Destroy with jj unavailable on this host (JIG_JJ_BIN seam, §9): blocked,
+    // not silently allowed.
+    jig_cmd_no_jj(root.path(), mount.path())
+        .args(["destroy", "jj-nohost"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("jj changes cannot be verified"));
+    assert!(root.path().join("data/jj-nohost").exists());
+
+    // --force skips the check entirely and destroys the jig even with no jj.
+    jig_cmd_no_jj(root.path(), mount.path())
+        .args(["destroy", "jj-nohost", "--force"])
+        .assert()
+        .success();
+    assert!(!root.path().join("data/jj-nohost").exists());
 }
 
 #[test]

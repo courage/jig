@@ -172,9 +172,30 @@ Every plain-git fixture causes `jj git export`/`import` to short-circuit to
 `create_jj_fixture_repo` builds a real colocated repo (`jj git init --colocate` on a
 git repo with one commit) — exactly what `jig create` produces. It drives the
 jj-specific paths: merge's `jj git export` → git ref → fast-forward; destroy's
-unmerged-work check against real bookmarks (including the "`jj git export` fails →
-destroy blocked" branch, tested by corrupting `.jj/repo`); and `status` /
-`list --verbose` progress against a real workspace with a known number of commits.
+unmerged-work check against real bookmarks; and `status` / `list --verbose` progress
+against a real workspace with a known number of commits.
+
+Destroy's check on a colocated repo is jj-native, not git-only: it lists committed
+work via the revset
+`::visible_heads() ~ ::remote_bookmarks(remote=exact:"<source>") ~ empty()` so it sees
+commits the agent never put on a bookmark. The revset is deliberately
+config-independent (`::visible_heads()`, not `mutable()`), so a host `immutable_heads()`
+cannot shrink this irreversible gate. The dedicated cases are:
+
+- `test_jj_destroy_blocked_by_unmerged_bookmark` — work on a bookmark off `main`.
+- `test_jj_destroy_blocked_by_unbookmarked_commit` — **committed but unbookmarked**
+  work (no git ref exists for it); the git-only check would miss this and silently
+  destroy it, so this is the load-bearing regression for that data-loss path.
+- `test_jj_destroy_blocked_despite_hostile_immutable_heads` — host config sets
+  `immutable_heads() = all()`; destroy must still block (proves the gate does not
+  depend on `mutable()`). With a `mutable()`-based revset this destroy would have
+  succeeded and deleted the work.
+- `test_jj_destroy_allowed_after_merge` — once merged, the check finds nothing.
+- `test_jj_destroy_blocked_when_export_fails` — `.jj/repo` corrupted so `jj git
+  export` errors; destroy cannot verify jj state and is blocked.
+
+These tests run config-sensitive revsets, so they invoke destroy through
+`jig_cmd_jj_isolated`.
 
 ### 9. The `JIG_JJ_BIN` no-jj seam — `src/exec.rs`
 
@@ -186,6 +207,13 @@ used rather than PATH filtering because jj and git share a profile bin dir in th
 sandbox, so filtering PATH would also hide git. The no-jj tests assert create, status,
 list --verbose, sync, fast-forward merge, and destroy all succeed on plain-git repos
 with no jj-related error, and that `--verbose` progress degrades to `null`.
+
+One deliberate exception: destroy on a **colocated** repo (a `.jj/` directory exists,
+detectable without the binary) when jj is unavailable is *blocked*, not allowed —
+`test_jj_destroy_blocked_on_jjless_host_when_colocated`. The host cannot verify jj
+state, and the git-only view may look clean while unbookmarked or uncommitted jj work
+is present, so destroy refuses without `--force` rather than risk silent data loss.
+This is distinct from the plain-git no-jj case (no `.jj/`), which still succeeds.
 
 ## Hermeticity rules and why
 
@@ -233,7 +261,11 @@ fake VMM; a test that resolves config injects a `ConfigEnv`.
   deletion counts on a known colocated state; clean degradation to `null` on a
   non-colocated repo.
 - **jj-optional behaviour**: every command works correctly with jj absent
-  (`JIG_JJ_BIN` seam).
+  (`JIG_JJ_BIN` seam) on plain-git repos; the one exception is destroy on a colocated
+  repo with jj absent, which is conservatively blocked (jj state unverifiable).
+- **Destroy never silently drops committed jj work**: the unmerged-work check is
+  jj-native on colocated repos, so committed-but-unbookmarked commits block destroy
+  (overridable by `--force`).
 - **Config precedence**: flags beat env beats defaults; tilde expansion.
 - **Repo-spec parsing safety**: `parse_repo_flag` roundtrips and rejects bad specs;
   `derive_repo_name` never yields a path-escaping component.

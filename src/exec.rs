@@ -226,6 +226,48 @@ pub mod jj {
         }
     }
 
+    /// List committed jj work in `repo` that is NOT reachable from the
+    /// bookmarks of the git remote `remote` — i.e. unmerged relative to the
+    /// source — *including commits that carry no bookmark*.
+    ///
+    /// This is the jj-native counterpart to [`git::log_local_only`]. The git
+    /// check only sees commits reachable from git refs, which after
+    /// `jj git export` are exactly the jj *bookmarks*; committed-but-unbookmarked
+    /// jj work has no git ref and is therefore invisible to it. Querying jj
+    /// directly closes that gap, so `destroy` cannot silently discard committed
+    /// work just because the agent never advanced a bookmark.
+    ///
+    /// Revset: non-empty commits reachable from any visible head that are not
+    /// in the ancestry of any `remote` bookmark
+    /// (`::visible_heads() ~ ::remote_bookmarks(remote=exact:"<remote>") ~ empty()`).
+    /// Returns one short line per commit (change-id prefix + first description
+    /// line); empty means nothing unmerged.
+    ///
+    /// Deliberately **config-independent**: it uses `::visible_heads()`, not
+    /// `mutable()`. `mutable()` is `~immutable()`, driven by the host's
+    /// `immutable_heads()` config — and destroy runs jj against the host config.
+    /// An overly-broad `immutable_heads()` would shrink `mutable()` and make
+    /// this *irreversible* gate under-report, silently dropping real work. The
+    /// git fallback ([`git::log_local_only`]) is config-independent too; this
+    /// matches that safety property.
+    ///
+    /// The caller must have already fetched `remote` into `repo` and run
+    /// [`git_import`] so the source's bookmarks are visible to jj. Errors are
+    /// propagated (not degraded): a failed query must not be read as "clean".
+    pub fn log_unmerged(repo: &Path, remote: &str) -> Result<String, JigError> {
+        let revset = format!(
+            "::visible_heads() ~ ::remote_bookmarks(remote=exact:{remote:?}) ~ empty()"
+        );
+        let template =
+            "change_id.shortest(8) ++ \" \" ++ description.first_line() ++ \"\\n\"";
+        let out = run(
+            &jj_bin(),
+            &["log", "--no-graph", "-r", &revset, "-T", template],
+            Some(repo),
+        )?;
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
     /// Export jj bookmarks to git refs. Returns Ok(true) if export ran,
     /// Ok(false) if the repo is not a jj repo or jj is unavailable, or Err on
     /// failure.

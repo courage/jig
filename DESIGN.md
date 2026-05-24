@@ -377,15 +377,41 @@ explicitly acknowledge data loss when unmerged work exists.
 
 ### Visibility boundary for destroy
 
-The unmerged-work check uses the same boundary as merge (see "Visibility
-requirement" under merge): only commits reflected in git refs after
-`jj git export` are considered. jj revisions without bookmarks are not
-protected, just as they are not mergeable. This is intentional — the agent
-contract requires bookmarking work for it to be visible outside the VM.
+Because `destroy` is irreversible, its unmerged-work check is deliberately
+*more* conservative than merge's. Merge operates at the git level and can only
+fast-forward a named branch, so it sees only bookmarked work; an unbookmarked
+revision is not mergeable because there is no ref to advance to. Destroy must
+not inherit that blind spot: a commit the agent made without advancing a
+bookmark is still real, irreplaceable work, and discarding it silently is the
+worst possible outcome. So destroy protects **all committed jj work, bookmarked
+or not**.
 
-If `jj git export` fails for a repo that has a `.jj/` directory, the destroy
-is blocked (git refs may be stale, making the check unreliable). The user
-can use `--force` to override.
+How the check is run depends on whether jj is colocated and available:
+
+- **Plain-git repo** (no `.jj/`): compare git branches — list commits reachable
+  from the jig's local branches but not from the source
+  (`git log --branches --not --remotes=<source>`).
+- **Colocated repo, jj available**: query jj directly. After fetching the
+  source and `jj git import`, list mutable, non-empty commits not in the
+  ancestry of any source bookmark
+  (`mutable() ~ ::remote_bookmarks(remote=exact:"<source>") ~ empty()`). This
+  sees committed-but-unbookmarked work and uncommitted working-copy changes
+  (which jj auto-commits), neither of which the git-only check can see. `jj git
+  export` is run first and doubles as the availability probe.
+- **Colocated repo, jj unavailable** (jj not installed, or `jj git export`
+  failed): the git-only view may look clean while unbookmarked or uncommitted
+  jj work is present, and there is no way to verify from the host. Destroy is
+  blocked. The `.jj/` directory is detectable without the jj binary, so this
+  decision does not itself require jj.
+
+In every blocked case the user can use `--force` to override and accept the
+data loss.
+
+Note the asymmetry this creates with merge: an agent that commits without
+advancing a bookmark will find `jig merge` a no-op (nothing to fast-forward)
+*and* `jig destroy` refused — surfacing the forgotten bookmark instead of
+silently dropping the work. Bookmarking remains the contract for getting work
+*out* via merge; destroy's job is only to refuse to lose it.
 
 If the source repo no longer exists at its recorded path, the destroy is
 blocked (cannot verify merge status, and the jig may be the only copy of the

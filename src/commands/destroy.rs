@@ -60,19 +60,7 @@ fn destroy_locked(
             let jig_repo_path = paths.repos_writable.join(&repo.name);
             let source_path = PathBuf::from(&repo.source);
 
-            // Export jj bookmarks to git refs so all bookmarked work is visible
             let is_jj = jig_repo_path.join(".jj").exists();
-            let exported = crate::exec::jj::git_export(&jig_repo_path)?;
-            if is_jj && !exported {
-                return Err(JigError::Command {
-                    context: format!("destroy jig \"{}\"", name),
-                    detail: format!(
-                        "jj git export failed for repo \"{}\"; cannot verify merge status.\n\
-                         Use --force to skip this check.",
-                        repo.name
-                    ),
-                });
-            }
 
             // Source repo must exist to verify merge status
             if !source_path.exists() {
@@ -86,16 +74,57 @@ fn destroy_locked(
                 });
             }
 
-            // Fetch source into jig repo as temp remote, then compare branches
-            let unmerged = helpers::with_temp_remote(
-                &jig_repo_path,
-                &source_path.to_string_lossy(),
-                "jig-check",
-                |remote| {
-                    crate::exec::git::fetch_remote(&jig_repo_path, remote)?;
-                    crate::exec::git::log_local_only(&jig_repo_path, remote)
-                },
-            )?;
+            // Decide what counts as unmerged work for this repo.
+            //
+            // For a jj-colocated repo we must see *all* committed work, not just
+            // bookmarked work: a commit the agent made without advancing a
+            // bookmark has no git ref, so the git-only check below would miss it
+            // and destroy would silently discard it. `jj git export` doubles as
+            // our jj-availability probe — if it ran (Ok(true)) jj is usable here
+            // and we run the jj-native check; if it did not (jj missing or the
+            // export failed) we cannot verify jj state at all and must refuse
+            // rather than trust the git-only view.
+            let unmerged = if is_jj {
+                if crate::exec::jj::git_export(&jig_repo_path)? {
+                    helpers::with_temp_remote(
+                        &jig_repo_path,
+                        &source_path.to_string_lossy(),
+                        "jig-check",
+                        |remote| {
+                            crate::exec::git::fetch_remote(&jig_repo_path, remote)?;
+                            // Make the fetched source bookmarks visible to jj so
+                            // the revset can exclude already-merged work.
+                            crate::exec::jj::git_import(&jig_repo_path)?;
+                            crate::exec::jj::log_unmerged(&jig_repo_path, remote)
+                        },
+                    )?
+                } else {
+                    return Err(JigError::Command {
+                        context: format!("destroy jig \"{}\"", name),
+                        detail: format!(
+                            "Repo \"{}\" is jj-colocated but jj is unavailable on this \
+                             host (or `jj git export` failed), so jj changes cannot be \
+                             verified.\n\
+                             git shows nothing to merge, but there may be committed-but-\
+                             unbookmarked or uncommitted jj work it cannot see.\n\
+                             Re-run destroy on a host with jj, or use --force to destroy \
+                             anyway.",
+                            repo.name
+                        ),
+                    });
+                }
+            } else {
+                // Plain-git repo: compare git branches directly.
+                helpers::with_temp_remote(
+                    &jig_repo_path,
+                    &source_path.to_string_lossy(),
+                    "jig-check",
+                    |remote| {
+                        crate::exec::git::fetch_remote(&jig_repo_path, remote)?;
+                        crate::exec::git::log_local_only(&jig_repo_path, remote)
+                    },
+                )?
+            };
 
             if !unmerged.is_empty() {
                 let count = unmerged.lines().count();
