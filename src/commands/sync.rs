@@ -3,7 +3,6 @@ use crate::commands::helpers;
 use crate::commands::CommandOutput;
 use crate::config::Config;
 use crate::error::JigError;
-use crate::lock::{self, FileLock};
 use crate::types::JigPaths;
 use std::path::PathBuf;
 
@@ -38,6 +37,19 @@ pub fn run(
     branch: &str,
     format: &OutputFormat,
 ) -> Result<(), JigError> {
+    // Acquire the single global lock for the whole operation.
+    helpers::with_global_lock(config, || {
+        sync_locked(config, name, repo_flag, branch, format)
+    })
+}
+
+fn sync_locked(
+    config: &Config,
+    name: &str,
+    repo_flag: Option<&str>,
+    branch: &str,
+    format: &OutputFormat,
+) -> Result<(), JigError> {
     // 1. Read meta
     let meta = helpers::read_meta(&config.root, name)?;
 
@@ -53,15 +65,7 @@ pub fn run(
         });
     }
 
-    // 4. Acquire read lock on jig
-    let jig_lock_path = lock::jig_lock_path(&config.root, name);
-    std::fs::create_dir_all(jig_lock_path.parent().unwrap()).map_err(|e| JigError::Io {
-        context: "creating meta directory".to_string(),
-        source: e,
-    })?;
-    let _jig_lock = FileLock::try_acquire_shared(&jig_lock_path)?;
-
-    // 5. Add temp remote to jig copy, fetch, and update branch
+    // 4. Add temp remote to jig copy, fetch, and update branch
     let paths = JigPaths::new(&config.root, name);
     let jig_repo_path = paths.repos_writable.join(&repo.name);
 

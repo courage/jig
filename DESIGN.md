@@ -714,37 +714,37 @@ and composition with other tools from day one.
   (`/var/lib/jig-mounts/<vm-name>`) declared in the vmm config.
   The jig tool manages this path as a symlink. This avoids rebuilding guest
   configuration on every jig swap.
-- **Concurrency**: The CLI must handle concurrent access safely. Three
-  lock levels are used, and must be acquired in this order to prevent
-  deadlocks:
+- **Concurrency**: The CLI handles concurrent access with a **single global
+  lock** at `<jig-root>/.lock`. Every mutating command — `create`, `fork`,
+  `destroy`, `attach`, `detach`, `merge`, `sync`, and `doctor --fix` —
+  acquires this one lock, exclusively, for the duration of the operation.
+  Because there is only one lock there is no acquisition order and therefore
+  no possibility of deadlock by construction.
 
-  1. **Global lock** (`<jig-root>/.lock`) — serializes all operations that
-     read or write VM attachment state (symlinks in `mount_dir`). This
-     includes `attach`, `detach`, and `destroy`. The global lock
-     is held for the duration of the operation.
-  2. **Per-jig lock** (`<jig-root>/meta/<name>.lock`) — prevents concurrent
-     mutations to a single jig's metadata and data. Acquired by all
-     state-mutating commands after the global lock.
-  3. **Source repo lock** (`<source>/.git/jig-merge.lock`) — prevents
-     concurrent `jig merge` operations from racing on the rebase step in
-     the same source repository.
+  **Tradeoff**: all mutating operations serialize on this single lock, even
+  across unrelated jigs. This is accepted deliberately — concurrent `jig`
+  invocations are not a goal (operations are fast and there is no need to
+  support many instances racing), so the simplicity of one lock outweighs the
+  lost parallelism.
 
-  Read-only commands (`list`, `status`, `doctor`) do not acquire locks.
+  Read-only commands (`list`, `status`, and plain `doctor`) do not acquire the
+  lock. `doctor` takes it only with `--fix`, because that variant mutates
+  on-disk state.
 
-  All locks use `flock(2)` with non-blocking acquisition. If a lock is
-  already held, the command fails immediately with exit code 2 and a
-  message identifying the contended lock. `flock` releases automatically
-  on process exit or crash, so no stale lock cleanup is needed. Lock files
-  are stored separately from metadata (`.lock` suffix) so a corrupt or
-  missing lock file never prevents reading metadata.
+  The lock uses `flock(2)` with non-blocking acquisition. If it is already
+  held, the command fails immediately with exit code 2 and a message
+  identifying the contended lock. `flock` releases automatically on process
+  exit or crash, so no stale lock cleanup is needed. The lock file is stored
+  separately from metadata (`.lock` suffix) so a corrupt or missing lock file
+  never prevents reading metadata.
 
   **Crash safety**: State-mutating operations write an intent log file
   before beginning and clear it on completion. If the process crashes
   mid-operation, the stale intent is detected on the next invocation and
   the partial state is rolled back. Intent files are per-operation
   (`.intent.<tag>.<pid>`) so concurrent operations do not clobber each
-  other's recovery records. Intent recovery acquires appropriate locks
-  before mutating state; if locks are contended, recovery is deferred to
+  other's recovery records. Intent recovery acquires the global lock
+  before mutating state; if it is contended, recovery is deferred to
   the next clean startup.
 
   **Signal handling**: Ctrl-C sets an atomic flag checked between major

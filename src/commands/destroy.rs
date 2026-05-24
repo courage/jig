@@ -3,7 +3,6 @@ use crate::commands::helpers;
 use crate::commands::CommandOutput;
 use crate::config::Config;
 use crate::error::JigError;
-use crate::lock::{self, FileLock};
 use crate::types::JigPaths;
 use chrono::Utc;
 use std::path::PathBuf;
@@ -31,18 +30,20 @@ pub fn run(
     force: bool,
     format: &OutputFormat,
 ) -> Result<(), JigError> {
-    // 1. Acquire global lock (protects symlink state read by find_vm_for_jig)
-    let global_lock_path = lock::global_lock_path(&config.root);
-    let _global_lock = FileLock::try_acquire(&global_lock_path)?;
+    // Acquire the single global lock for the whole operation.
+    helpers::with_global_lock(config, || destroy_locked(config, name, force, format))
+}
 
-    // 2. Acquire per-jig lock (prevents concurrent mutations to this jig)
-    let lock_path = lock::jig_lock_path(&config.root, name);
-    let _lock = FileLock::try_acquire(&lock_path)?;
-
-    // 3. Validate jig exists (under both locks)
+fn destroy_locked(
+    config: &Config,
+    name: &str,
+    force: bool,
+    format: &OutputFormat,
+) -> Result<(), JigError> {
+    // Validate jig exists (under the global lock)
     let meta = helpers::read_meta(&config.root, name)?;
 
-    // 4. Check no VM attached
+    // Check no VM attached
     if let Some(vm) = helpers::find_vm_for_jig(config, name)? {
         return Err(JigError::VmAttached {
             name: name.to_string(),

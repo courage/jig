@@ -31,9 +31,28 @@ pub trait CommandOutput {
 pub mod helpers {
     use crate::config::Config;
     use crate::error::JigError;
+    use crate::lock::{self, FileLock};
     use crate::types::{JigMeta, JigPaths, CURRENT_SCHEMA};
     use std::collections::HashMap;
     use std::path::Path;
+
+    /// Acquire the single global lock (`<root>/.lock`, exclusive, non-blocking)
+    /// and run `f` while it is held. Every mutating command routes through this
+    /// so they all serialize on the one lock. Creates the root directory first
+    /// (the lock file lives directly under it) and fails fast with
+    /// `JigError::LockContention` (exit code 2) when the lock is already held.
+    pub fn with_global_lock<T>(
+        config: &Config,
+        f: impl FnOnce() -> Result<T, JigError>,
+    ) -> Result<T, JigError> {
+        std::fs::create_dir_all(&config.root).map_err(|e| JigError::Io {
+            context: format!("creating root directory {}", config.root.display()),
+            source: e,
+        })?;
+        let lock_path = lock::global_lock_path(&config.root);
+        let _global_lock = FileLock::try_acquire(&lock_path)?;
+        f()
+    }
 
     /// Read and validate a jig's metadata.
     pub fn read_meta(root: &Path, name: &str) -> Result<JigMeta, JigError> {

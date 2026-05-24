@@ -54,6 +54,20 @@ pub fn run(
     prompt_path: Option<&str>,
     format: &OutputFormat,
 ) -> Result<(), JigError> {
+    // Acquire the single global lock for the whole operation.
+    helpers::with_global_lock(config, || {
+        create_locked(config, name, description, repo_flags, prompt_path, format)
+    })
+}
+
+fn create_locked(
+    config: &Config,
+    name: &str,
+    description: Option<&str>,
+    repo_flags: &[String],
+    prompt_path: Option<&str>,
+    format: &OutputFormat,
+) -> Result<(), JigError> {
     // 1. Parse repo flags
     let parsed: Vec<_> = repo_flags
         .iter()
@@ -178,20 +192,14 @@ pub fn run(
         })?;
     }
 
-    // 9. Pre-create lock files so sudo commands (attach/detach) open
-    //    existing user-owned files instead of creating root-owned ones.
+    // 9. Pre-create the global lock file so sudo commands (attach/detach) open
+    //    an existing user-owned file instead of creating a root-owned one.
     let _ = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(crate::lock::global_lock_path(&config.root));
-    let _ = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(crate::lock::jig_lock_path(&config.root, name));
 
     // 10. Write metadata
     let now = Utc::now();

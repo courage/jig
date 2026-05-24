@@ -1,12 +1,18 @@
 //! File-based locking for concurrent jig operations.
 //!
-//! # Lock ordering (acquire in this order to prevent deadlocks)
+//! # Single global lock
 //!
-//! 1. **Global lock** (`<root>/.lock`) — serializes VM attach/detach/destroy
-//! 2. **Per-jig lock** (`<root>/meta/<name>.lock`) — per-jig mutations
-//! 3. **Source repo lock** (`<source>/.git/jig-merge.lock`) — merge operations
+//! There is exactly one lock: the **global lock** at `<root>/.lock`. Every
+//! mutating command (`create`, `fork`, `destroy`, `attach`, `detach`, `merge`,
+//! `sync`, and `doctor --fix`) acquires it exclusively and non-blocking via
+//! [`FileLock::try_acquire`], failing fast with [`JigError::LockContention`]
+//! (exit code 2) when it is already held.
 //!
-//! Read-only commands (list, status, doctor) skip locks entirely.
+//! Read-only commands (`list`, `status`, plain `doctor`) skip the lock
+//! entirely. Because there is only one lock there is no acquisition order and
+//! therefore no possibility of deadlock. The tradeoff is that all mutating
+//! operations serialize on this single lock even across unrelated jigs — which
+//! is acceptable since concurrent `jig` invocations are not a goal.
 
 use crate::error::JigError;
 use nix::fcntl::{Flock, FlockArg};
@@ -29,25 +35,6 @@ impl FileLock {
         match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
             Ok(flock) => {
                 tracing::debug!(path = %path.display(), "acquired exclusive lock");
-                Ok(FileLock {
-                    _file: flock,
-                    path: path.to_owned(),
-                })
-            }
-            Err(_) => Err(JigError::LockContention {
-                path: path.to_owned(),
-            }),
-        }
-    }
-
-    /// Acquire shared (read) lock, non-blocking.
-    #[must_use = "lock is released when the returned FileLock is dropped"]
-    pub fn try_acquire_shared(path: &Path) -> Result<Self, JigError> {
-        let file = open_lock_file(path)?;
-
-        match Flock::lock(file, FlockArg::LockSharedNonblock) {
-            Ok(flock) => {
-                tracing::debug!(path = %path.display(), "acquired shared lock");
                 Ok(FileLock {
                     _file: flock,
                     path: path.to_owned(),
@@ -115,19 +102,9 @@ fn open_lock_file(path: &Path) -> Result<File, JigError> {
     Ok(file)
 }
 
-/// Lock path for the global lock.
+/// Lock path for the single global lock.
 pub fn global_lock_path(root: &Path) -> PathBuf {
     root.join(".lock")
-}
-
-/// Lock path for a per-jig lock (uses meta file).
-pub fn jig_lock_path(root: &Path, name: &str) -> PathBuf {
-    root.join("meta").join(format!("{name}.lock"))
-}
-
-/// Lock path for a source repo merge lock.
-pub fn source_repo_lock_path(source: &Path) -> PathBuf {
-    source.join(".git").join("jig-merge.lock")
 }
 
 #[cfg(test)]
@@ -147,26 +124,6 @@ mod tests {
         }
         // Lock released on drop, should succeed now
         let _lock = FileLock::try_acquire(&lock_path).unwrap();
-    }
-
-    #[test]
-    fn test_shared_locks_compatible() {
-        let dir = TempDir::new().unwrap();
-        let lock_path = dir.path().join("test.lock");
-
-        let _lock1 = FileLock::try_acquire_shared(&lock_path).unwrap();
-        // Second shared lock should succeed
-        let _lock2 = FileLock::try_acquire_shared(&lock_path).unwrap();
-    }
-
-    #[test]
-    fn test_shared_exclusive_conflict() {
-        let dir = TempDir::new().unwrap();
-        let lock_path = dir.path().join("test.lock");
-
-        let _lock1 = FileLock::try_acquire_shared(&lock_path).unwrap();
-        // Exclusive lock should fail while shared is held
-        assert!(FileLock::try_acquire(&lock_path).is_err());
     }
 
     #[test]
@@ -196,5 +153,49 @@ mod tests {
         // Verify the recreated file has correct permissions
         let mode = std::fs::metadata(&lock_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o644);
+    }
+
+    /// A mutating command fails with LockContention (and changes no state) when
+    /// the single global lock is already held. Demonstrates the single-lock
+    /// model end to end: hold `<root>/.lock`, then invoke `create`.
+    #[test]
+    fn test_mutating_command_blocked_by_global_lock() {
+        use crate::cli::OutputFormat;
+        use crate::config::Config;
+
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().to_owned();
+        std::fs::create_dir_all(&root).unwrap();
+
+        let config = Config {
+            root: root.clone(),
+            mount_dir: dir.path().join("mounts"),
+            vmm: Default::default(),
+        };
+
+        // Hold the global lock in this process.
+        let held = FileLock::try_acquire(&global_lock_path(&root)).unwrap();
+
+        // create must fail fast with LockContention.
+        let result = crate::commands::create::run(
+            &config,
+            "blocked-jig",
+            None,
+            &[],
+            None,
+            &OutputFormat::Human,
+        );
+        match result {
+            Err(JigError::LockContention { path }) => {
+                assert_eq!(path, global_lock_path(&root));
+            }
+            other => panic!("expected LockContention, got {other:?}"),
+        }
+
+        // No state change: the jig's metadata and data dir must not exist.
+        assert!(!root.join("meta/blocked-jig.toml").exists());
+        assert!(!root.join("data/blocked-jig").exists());
+
+        drop(held);
     }
 }

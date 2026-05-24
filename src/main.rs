@@ -31,39 +31,13 @@ fn main() {
     // Check for stale intent logs and recover (under locks)
     match intent::check_stale_intents(&config.root) {
         Ok(stale) if !stale.is_empty() => {
-            // Acquire global lock (non-blocking). If contended, skip recovery —
-            // another process is running and will either complete or leave its
-            // own intent for the next startup.
+            // Acquire the single global lock (non-blocking). If contended, skip
+            // recovery — another process is running and will either complete or
+            // leave its own intent for the next startup.
             let global_lock_path = lock::global_lock_path(&config.root);
             match FileLock::try_acquire(&global_lock_path) {
                 Ok(_glock) => {
                     for (path, intent_log) in &stale {
-                        let jig_name = intent_log.operation.jig_name();
-
-                        // For Destroy recovery, skip per-jig lock (the jig may
-                        // not exist, and global lock is sufficient for file deletion).
-                        let needs_jig_lock = !matches!(
-                            intent_log.operation,
-                            intent::Operation::Destroy { .. }
-                        );
-
-                        let _jig_lock = if needs_jig_lock {
-                            let jig_lock_path =
-                                lock::jig_lock_path(&config.root, jig_name);
-                            match FileLock::try_acquire(&jig_lock_path) {
-                                Ok(lk) => Some(lk),
-                                Err(_) => {
-                                    tracing::debug!(
-                                        jig = jig_name,
-                                        "skipping recovery for locked jig"
-                                    );
-                                    continue;
-                                }
-                            }
-                        } else {
-                            None
-                        };
-
                         tracing::warn!(
                             path = %path.display(),
                             "Recovering stale intent from crashed operation"

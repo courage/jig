@@ -5,7 +5,6 @@ use crate::config::Config;
 use crate::error::JigError;
 use crate::exec::VmManager;
 use crate::intent::{DetachPhase, IntentLog, Operation};
-use crate::lock::{self, FileLock};
 use crate::types::JigPaths;
 use chrono::Utc;
 
@@ -44,18 +43,23 @@ pub fn run_with_vm_manager(
     vm_mgr: &dyn VmManager,
     format: &OutputFormat,
 ) -> Result<(), JigError> {
-    // 1. Acquire global lock
-    let global_lock_path = lock::global_lock_path(&config.root);
-    std::fs::create_dir_all(&config.root).map_err(|e| JigError::Io {
-        context: "creating root directory".to_string(),
-        source: e,
-    })?;
-    let _global_lock = FileLock::try_acquire(&global_lock_path)?;
+    // Acquire the single global lock for the whole operation.
+    helpers::with_global_lock(config, || {
+        detach_locked(config, jig_name, vm_flag, vm_mgr, format)
+    })
+}
 
-    // 2. Validate jig exists
+fn detach_locked(
+    config: &Config,
+    jig_name: &str,
+    vm_flag: Option<&str>,
+    vm_mgr: &dyn VmManager,
+    format: &OutputFormat,
+) -> Result<(), JigError> {
+    // Validate jig exists
     let _meta = helpers::read_meta(&config.root, jig_name)?;
 
-    // 3. Resolve which VM
+    // Resolve which VM
     let vm_name = if let Some(vm) = vm_flag {
         vm.to_string()
     } else {
@@ -66,11 +70,7 @@ pub fn run_with_vm_manager(
         })?
     };
 
-    // 4. Acquire per-jig lock
-    let jig_lock_path = lock::jig_lock_path(&config.root, jig_name);
-    let _jig_lock = FileLock::try_acquire(&jig_lock_path)?;
-
-    // 5. Write intent log
+    // Write intent log
     let intent_path = crate::intent::write_intent(
         &config.root,
         &IntentLog {

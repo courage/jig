@@ -4,7 +4,6 @@ use crate::commands::CommandOutput;
 use crate::config::Config;
 use crate::error::JigError;
 use crate::fs::RollbackGuard;
-use crate::lock::{self, FileLock};
 use crate::types::{JigPaths, JigState};
 use chrono::Utc;
 use std::path::PathBuf;
@@ -37,6 +36,19 @@ pub fn run(
     description: Option<&str>,
     format: &OutputFormat,
 ) -> Result<(), JigError> {
+    // Acquire the single global lock for the whole operation.
+    helpers::with_global_lock(config, || {
+        fork_locked(config, existing, new_name, description, format)
+    })
+}
+
+fn fork_locked(
+    config: &Config,
+    existing: &str,
+    new_name: &str,
+    description: Option<&str>,
+    format: &OutputFormat,
+) -> Result<(), JigError> {
     // 1. Validate existing jig exists
     let mut meta = helpers::read_meta(&config.root, existing)?;
 
@@ -48,22 +60,14 @@ pub fn run(
         });
     }
 
-    // 3. Acquire read lock on source
-    let lock_path = lock::jig_lock_path(&config.root, existing);
-    std::fs::create_dir_all(lock_path.parent().unwrap()).map_err(|e| JigError::Io {
-        context: "creating meta directory".to_string(),
-        source: e,
-    })?;
-    let _source_lock = FileLock::try_acquire_shared(&lock_path)?;
-
-    // 4. Reflink copy data directory
+    // 3. Reflink copy data directory
     let src_paths = JigPaths::new(&config.root, existing);
     let mut guard = RollbackGuard::new(new_paths.data_dir.clone());
 
     tracing::info!(source = existing, dest = new_name, "forking jig data");
     crate::fs::reflink_copy(&src_paths.data_dir, &new_paths.data_dir)?;
 
-    // 5. Update metadata for the fork
+    // 4. Update metadata for the fork
     let now = Utc::now();
     meta.jig.name = new_name.to_string();
     if let Some(desc) = description {

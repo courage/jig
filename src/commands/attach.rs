@@ -5,7 +5,6 @@ use crate::config::Config;
 use crate::error::JigError;
 use crate::exec::VmManager;
 use crate::intent::{AttachPhase, IntentLog, Operation};
-use crate::lock::{self, FileLock};
 use crate::types::JigPaths;
 use chrono::Utc;
 
@@ -44,23 +43,20 @@ pub fn run_with_vm_manager(
     vm_mgr: &dyn VmManager,
     format: &OutputFormat,
 ) -> Result<(), JigError> {
-    // 1. Acquire global lock
-    std::fs::create_dir_all(&config.root).map_err(|e| JigError::Io {
-        context: "creating root directory".to_string(),
-        source: e,
-    })?;
-    let global_lock_path = lock::global_lock_path(&config.root);
-    let _global_lock = FileLock::try_acquire(&global_lock_path)?;
+    // Acquire the single global lock for the whole operation.
+    helpers::with_global_lock(config, || {
+        attach_locked(config, jig_name, vm_name, vm_mgr, format)
+    })
+}
 
-    // 2. Acquire per-jig lock
-    let jig_lock_path = lock::jig_lock_path(&config.root, jig_name);
-    std::fs::create_dir_all(jig_lock_path.parent().unwrap()).map_err(|e| JigError::Io {
-        context: "creating meta directory".to_string(),
-        source: e,
-    })?;
-    let _jig_lock = FileLock::try_acquire(&jig_lock_path)?;
-
-    // 3. Read meta, verify jig exists.
+fn attach_locked(
+    config: &Config,
+    jig_name: &str,
+    vm_name: &str,
+    vm_mgr: &dyn VmManager,
+    format: &OutputFormat,
+) -> Result<(), JigError> {
+    // Read meta, verify jig exists.
     let _meta = helpers::read_meta(&config.root, jig_name)?;
 
     // 4. Check VM not attached to another jig

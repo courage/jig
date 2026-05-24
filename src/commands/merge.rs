@@ -3,7 +3,6 @@ use crate::commands::helpers;
 use crate::commands::CommandOutput;
 use crate::config::Config;
 use crate::error::JigError;
-use crate::lock::{self, FileLock};
 use crate::types::JigPaths;
 use chrono::Utc;
 use std::path::PathBuf;
@@ -39,6 +38,21 @@ pub fn run(
     config: &Config,
     name: &str,
     repo_flag: Option<&str>,
+    workspace_flag: Option<&str>,
+    branch: &str,
+    dry_run: bool,
+    format: &OutputFormat,
+) -> Result<(), JigError> {
+    // Acquire the single global lock for the whole operation.
+    helpers::with_global_lock(config, || {
+        merge_locked(config, name, repo_flag, workspace_flag, branch, dry_run, format)
+    })
+}
+
+fn merge_locked(
+    config: &Config,
+    name: &str,
+    repo_flag: Option<&str>,
     _workspace_flag: Option<&str>,
     branch: &str,
     dry_run: bool,
@@ -59,26 +73,7 @@ pub fn run(
         });
     }
 
-    // 4. Acquire read lock on jig
-    let jig_lock_path = lock::jig_lock_path(&config.root, name);
-    std::fs::create_dir_all(jig_lock_path.parent().unwrap()).map_err(|e| JigError::Io {
-        context: "creating meta directory".to_string(),
-        source: e,
-    })?;
-    let _jig_lock = FileLock::try_acquire_shared(&jig_lock_path)?;
-
-    // 5. Acquire lock on source repo
-    let source_lock_path = lock::source_repo_lock_path(&source_path);
-    // Create .git dir if needed (source should have one)
-    if let Some(parent) = source_lock_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| JigError::Io {
-            context: "creating source repo lock directory".to_string(),
-            source: e,
-        })?;
-    }
-    let _source_lock = FileLock::try_acquire(&source_lock_path)?;
-
-    // 6. Export jj bookmarks to git refs (no-op for pure-git repos)
+    // 4. Export jj bookmarks to git refs (no-op for pure-git repos)
     let paths = JigPaths::new(&config.root, name);
     let jig_repo_path = paths.repos_writable.join(&repo.name);
 
@@ -86,7 +81,7 @@ pub fn run(
         tracing::info!(jig = name, repo = %repo.name, "exported jj bookmarks to git");
     }
 
-    // 7. Set up temp remote in source repo, run merge, clean up
+    // 5. Set up temp remote in source repo, run merge, clean up
     let summary = helpers::with_temp_remote(
         &source_path,
         &jig_repo_path.to_string_lossy(),

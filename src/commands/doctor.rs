@@ -44,6 +44,16 @@ impl CommandOutput for DoctorOutput {
 }
 
 pub fn run(config: &Config, fix: bool, format: &OutputFormat) -> Result<(), JigError> {
+    // `doctor --fix` mutates on-disk state, so it takes the single global lock.
+    // Plain `doctor` is read-only and stays lock-free.
+    if fix {
+        crate::commands::helpers::with_global_lock(config, || run_inner(config, fix, format))
+    } else {
+        run_inner(config, fix, format)
+    }
+}
+
+fn run_inner(config: &Config, fix: bool, format: &OutputFormat) -> Result<(), JigError> {
     let mut issues = Vec::new();
     let mut fixed = Vec::new();
 
