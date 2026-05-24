@@ -14,7 +14,7 @@ VMs.
 
 ## Overview
 
-A **jig** is a persistent directory tree on the host (naomi) that holds
+A **jig** is a persistent directory tree on the VM host that holds
 everything needed for a workstream: source repositories, agent prompts,
 configuration, and output artifacts. A **microVM** is ephemeral compute that
 can be attached to a jig on demand via virtiofs. When the VM detaches, the
@@ -151,9 +151,9 @@ changes in real time, which enables host-side monitoring of agent progress.
 
 ### Architecture
 
-VMs are managed by the NixOS microvm module. Their NixOS configuration is
-immutable -- it is not regenerated when jigs are swapped. Instead, each VM's
-virtiofs source is declared as a fixed path:
+Guest VMs have a static configuration that doesn't need to be regenerated when
+jigs are swapped. Instead,each VM's virtiofs source is declared as a
+fixed host path:
 
 ```
 /var/lib/jig-mounts/<vm-name>     # symlink managed by jig tool
@@ -161,10 +161,9 @@ virtiofs source is declared as a fixed path:
 
 The jig tool manages this symlink to point at the active jig's data
 directory (`<jig-root>/data/<jig-name>/`). Swapping jigs means updating
-the symlink and restarting the VM. virtiofsd resolves the symlink at startup,
-so the Nix configuration never changes.
+the symlink and restarting the VM. virtiofsd resolves the symlink at startup.
 
-The NixOS guest configuration mounts the virtiofs share at `/jig` on boot.
+The guest VM configuration mounts the virtiofs share at `/jig` on boot.
 The guest does not need to know which jig is attached.
 
 ### Constraints
@@ -659,13 +658,13 @@ and composition with other tools from day one.
   repo copies to exploit copy-on-write where available.
 - **jj interaction**: Shell out to `jj` CLI rather than using it as a library.
   This keeps the tool simple and avoids version coupling.
-- **VM management**: VMs are NixOS microvm systemd units
+- **VM management**: VMs are systemd units assumed be named
   (`microvm@<vm-name>.service`). The jig tool starts/stops these units via
-  `systemctl`. virtiofsd is managed by the microvm module as part of the VM's
+  `systemctl`. virtiofsd is managed by the virtual machine manager as part of the VM's
   service dependencies. The jig tool does not invoke virtiofsd directly.
 - **Symlink indirection**: Each VM's virtiofs source is a fixed path
-  (`/var/lib/jig-mounts/<vm-name>`) declared in the immutable NixOS config.
-  The jig tool manages this path as a symlink. This avoids rebuilding NixOS
+  (`/var/lib/jig-mounts/<vm-name>`) declared in the vmm config.
+  The jig tool manages this path as a symlink. This avoids rebuilding guest
   configuration on every jig swap.
 - **Concurrency**: The CLI must handle concurrent access safely. Three
   lock levels are used, and must be acquired in this order to prevent
