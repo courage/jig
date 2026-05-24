@@ -125,7 +125,6 @@ path (e.g. `/jig`):
     writable/          # Repos the agent can modify
     readonly/          # Reference repos
   artifacts/           # Output directory
-  workspaces/          # jj workspaces
 ```
 
 The VM configuration is static — it always mounts from the same host

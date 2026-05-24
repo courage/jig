@@ -46,14 +46,13 @@ pub fn run(
     config: &Config,
     name: &str,
     repo_flag: Option<&str>,
-    workspace_flag: Option<&str>,
     branch: &str,
     dry_run: bool,
     format: &OutputFormat,
 ) -> Result<(), JigError> {
     // Acquire the single global lock for the whole operation.
     helpers::with_global_lock(config, || {
-        merge_locked(config, name, repo_flag, workspace_flag, branch, dry_run, format)
+        merge_locked(config, name, repo_flag, branch, dry_run, format)
     })
 }
 
@@ -61,7 +60,6 @@ fn merge_locked(
     config: &Config,
     name: &str,
     repo_flag: Option<&str>,
-    _workspace_flag: Option<&str>,
     branch: &str,
     dry_run: bool,
     format: &OutputFormat,

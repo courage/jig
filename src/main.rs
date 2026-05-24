@@ -116,14 +116,12 @@ fn main() {
         Command::Merge {
             name,
             repo,
-            workspace,
             branch,
             dry_run,
         } => commands::merge::run(
             &config,
             &name,
             repo.as_deref(),
-            workspace.as_deref(),
             &branch,
             dry_run,
             &cli.format,

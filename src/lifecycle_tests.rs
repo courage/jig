@@ -396,10 +396,6 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, ctx: &str
             paths.artifacts.is_dir(),
             "step {step}: missing artifacts for {name}"
         );
-        assert!(
-            paths.workspaces.is_dir(),
-            "step {step}: missing workspaces for {name}"
-        );
     }
 
     // Invariant 5: no stale intent logs

@@ -65,8 +65,6 @@ never mounted into a VM and cannot be read or modified by sandboxed agents.
         writable/        # repos agents work in
           <repo-name>/
       artifacts/         # output artifacts produced by agents
-      workspaces/        # jj workspaces, created dynamically per agent
-        <workspace-name>/
   .cache/
     repos/               # shared bare clone cache (by URL hash)
 ```
@@ -182,7 +180,6 @@ The guest does not need to know which jig is attached.
     readonly/
     writable/
   artifacts/
-  workspaces/
 ```
 
 No host metadata is visible inside the VM. The entire share is mounted
@@ -193,20 +190,20 @@ writes to a read-only repo are recoverable by re-creating the jig.
 
 ## Agent workspaces
 
-Multiple agents may run concurrently within a single VM, each operating in its
-own jj workspace. Workspaces are created dynamically on demand.
+Each writable repo is a single colocated jj repository (the backing repo). An
+agent normally works directly in that repo's default workspace.
 
-Each writable repo has a single jj repository (the backing repo). Agents work
-in jj workspaces that are created under `workspaces/<workspace-name>/` and
-point at the relevant backing repo. This gives each agent an isolated working
-copy while sharing revision history.
-
-Workspace naming convention: `<repo-name>-<agent-id>` (e.g.,
+When multiple agents run concurrently in one VM and need isolated working
+copies, an agent may create its own additional jj workspace with `jj workspace
+add <path>`, choosing the path itself (jig does not pre-create a workspaces
+directory). All such workspaces share the backing repo's revision history. A
+suggested naming convention is `<repo-name>-<agent-id>` (e.g.,
 `my-project-agent-1`).
 
 From the host, the backing repo is always visible and can be queried with `jj`
 to see all workspace state, revision history, and diffs without entering the
-VM.
+VM. `jig status` and `jig list --verbose` report the workspace count via `jj
+workspace list`.
 
 ## Agent contract
 
@@ -224,7 +221,6 @@ for.
 | `/jig/repos/writable/`   | Repos the agent may modify                  |
 | `/jig/repos/readonly/`   | Reference repos (read-only by convention)   |
 | `/jig/artifacts/`         | Output artifacts the agent produces         |
-| `/jig/workspaces/`        | jj workspaces (one per agent per repo)      |
 
 These paths are stable across all jigs. An agent does not need to know
 which jig it is in or which VM it is running on.
@@ -241,11 +237,10 @@ the jig restores it. Agents should treat it as read-only.
   and `/jig/repos/readonly/` (reference material). The prompt should
   indicate which repos are relevant to the task, but the directory listing
   is the definitive source.
-- **Create its own jj workspace** for each writable repo it intends to
-  modify, using `jj workspace add` under
-  `/jig/workspaces/<workspace-name>/`. Workspace naming convention:
-  `<repo-name>-<agent-id>`. An agent working across multiple repos creates
-  one workspace per repo.
+- **Work in the colocated jj repo** under `/jig/repos/writable/<repo-name>/`.
+  If concurrent agents need isolated working copies, an agent may create an
+  additional workspace with `jj workspace add <path>`, choosing the path
+  itself (a suggested name is `<repo-name>-<agent-id>`).
 - **Commit work to the jj repo.** Progress is only visible to the host if
   it is committed. The host measures progress by inspecting jj revisions;
   uncommitted working-copy changes are not observable from outside the VM.
@@ -540,19 +535,19 @@ times.
 ### Merging changes back to source
 
 ```
-jig merge <jig-name> [--repo <repo-name>] [--workspace <workspace-name>] \
+jig merge <jig-name> [--repo <repo-name>] \
   [--branch <target-branch>] [--dry-run]
 ```
 
-This exports changes from a jig workspace back to the source repository on
+This exports a writable repo's committed work back to the source repository on
 the host. It is the single mechanism for getting agent work out of a jig and
-into the upstream repo. The command operates entirely on the host.
+into the upstream repo. The command operates entirely on the host, on the
+repo's backing jj/git history (not on any individual jj workspace).
 
-`--repo` and `--workspace` are optional when unambiguous. If the jig has
-exactly one writable repo, it is used automatically. If that repo has exactly
-one workspace, it is used automatically. When multiple repos or workspaces
-exist, the flags are required and the command errors with a list of available
-options if they are omitted.
+`--repo` is optional when unambiguous. If the jig has exactly one writable
+repo, it is used automatically. When multiple writable repos exist, the flag
+is required and the command errors with a list of available repos if it is
+omitted.
 
 Merge is **fast-forward-only**, and classifies the relationship between the
 source repo's `<target-branch>` (default: `main`) and the jig copy's fetched
@@ -614,7 +609,7 @@ Steps:
 3. In the source repo, add the jig copy as a temporary git remote with a
    unique name (e.g., `jig-merge-<jig-name>-<pid>`, pointing at
    `<jig-root>/data/<jig-name>/repos/writable/<repo-name>/`).
-4. Fetch the workspace's revisions from the jig copy into the source repo.
+4. Fetch the repo's branches from the jig copy into the source repo.
 5. Resolve the fetched head as `<remote>/<target-branch>` and classify (see the
    three outcomes above): if the fetched head is an ancestor of the source
    branch, report "already up to date" and move nothing; if the source branch is
@@ -644,8 +639,8 @@ can then fast-forward.
 repos is merged one repo at a time, each with its own `jig merge` invocation.
 There is no atomic cross-repo merge — the jig tool does not attempt to
 coordinate changes across repositories. The user controls ordering and is
-responsible for ensuring consistency. `jig status` shows which workspaces
-remain unmerged, making partially-merged state visible. When repos have
+responsible for ensuring consistency. `jig status` shows each repo's
+committed work beyond trunk, making partially-merged state visible. When repos have
 dependencies (e.g., a library consumed by an application), merge the library
 first, verify it works in the source repo, then merge the consumer.
 
@@ -786,8 +781,8 @@ and composition with other tools from day one.
 
 - **Shell completions**: Generated via `clap_complete`. `jig completions
   <shell>` outputs completion scripts for bash, zsh, and fish. Completions
-  cover subcommands, flags, and dynamic values (jig names, VM names, repo
-  names) by querying the meta directory and mount symlinks at completion time.
+  cover subcommands, flags, and dynamic values (jig names and VM names) by
+  querying the meta directory and mount symlinks at completion time.
 - **Language**: Rust, using `clap` for CLI argument parsing.
 - **Filesystem**: Jig root may be on btrfs. Use `cp --reflink=auto` for
   repo copies to exploit copy-on-write where available.

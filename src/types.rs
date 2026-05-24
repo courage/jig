@@ -63,7 +63,6 @@ pub struct JigPaths {
     pub repos_writable: PathBuf,
     pub repos_readonly: PathBuf,
     pub artifacts: PathBuf,
-    pub workspaces: PathBuf,
     pub prompt: PathBuf,
 }
 
@@ -75,7 +74,6 @@ impl JigPaths {
             repos_writable: data_dir.join("repos").join("writable"),
             repos_readonly: data_dir.join("repos").join("readonly"),
             artifacts: data_dir.join("artifacts"),
-            workspaces: data_dir.join("workspaces"),
             prompt: data_dir.join("prompt.md"),
             data_dir,
         }
@@ -86,7 +84,6 @@ impl JigPaths {
         std::fs::create_dir_all(&self.repos_writable)?;
         std::fs::create_dir_all(&self.repos_readonly)?;
         std::fs::create_dir_all(&self.artifacts)?;
-        std::fs::create_dir_all(&self.workspaces)?;
         Ok(())
     }
 }

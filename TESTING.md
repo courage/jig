@@ -101,8 +101,8 @@ Five on-disk invariants are checked in `check_invariants` after **every** step:
 2. no orphaned meta or data (every meta/data on disk maps to a model jig);
 3. symlink validity (every model attachment is a correct symlink, and no symlink
    exists for an unmodeled VM);
-4. directory-structure completeness (`repos/writable`, `repos/readonly`, `artifacts`,
-   `workspaces` exist for each jig);
+4. directory-structure completeness (`repos/writable`, `repos/readonly`, `artifacts`
+   exist for each jig);
 5. no stale intent logs.
 
 The model is **single-threaded**: with one global lock (see below) there is no

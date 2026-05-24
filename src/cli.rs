@@ -85,14 +85,12 @@ pub enum Command {
         #[arg(long, add = ArgValueCompleter::new(complete_vm_name))]
         vm: Option<String>,
     },
-    /// Rebase workspace changes into source repo
+    /// Fast-forward source repo to the jig's committed work
     Merge {
         #[arg(add = ArgValueCompleter::new(complete_jig_name))]
         name: String,
         #[arg(long)]
         repo: Option<String>,
-        #[arg(long)]
-        workspace: Option<String>,
         #[arg(long, default_value = "main")]
         branch: String,
         #[arg(long)]
