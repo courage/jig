@@ -4,35 +4,13 @@ This document describes how testing works in `jig` and how to contribute tests.
 It is normative: it describes the test suite as it actually is. When the code and
 this document disagree, the code wins — update this document to match.
 
-`TESTING_PLAN.md` records the historical plan that produced the current suite, and
-the `artifacts/` site is a point-in-time review. Neither is normative; this file is
-the living document.
-
 ## Running the tests
 
-`cargo` is not on `PATH`; run it through the Nix dev shell.
+`cargo` is not on `PATH`; run it through the Nix dev shell:
 
 ```bash
-nix develop --command cargo test            # unit + integration + property
-nix develop --command cargo test --lib      # unit tests only (src/, incl. lifecycle model)
-nix develop --command cargo test --test property      # property tests only
-nix develop --command cargo test --test integration   # CLI end-to-end only
+nix develop --command cargo test
 ```
-
-Run a single test by name (substring match):
-
-```bash
-nix develop --command cargo test --test integration test_merge_diverged_history_is_rejected
-nix develop --command cargo test --lib lock        # a single unit test
-```
-
-Current suite size (verify with the commands above; do not trust this number if you
-have changed the suite):
-
-- `--lib` (unit + the lifecycle model): **89** tests
-- `tests/integration.rs`: **50** tests
-- `tests/property.rs`: **11** property tests
-- doc-tests: **0**
 
 ### The `nix build` gate
 
