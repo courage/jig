@@ -1331,6 +1331,63 @@ fn test_crash_after_data_removed_recovery_finishes_destroy() {
         .stdout(predicate::str::contains("All clear"));
 }
 
+#[test]
+fn test_crash_mid_create_recovery_cleans_partial_jig() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let repo = create_fixture_repo(fixtures.path());
+    let repo_spec = format!("{}:rw", repo.display());
+
+    // Create, but abort after the directory tree is built and before any repo is
+    // cloned or the meta file is written. The RollbackGuard cannot fire on abort,
+    // so the partial data dir is left for intent recovery to clean up.
+    let assert = jig_cmd(root.path(), mount.path())
+        .env("JIG_FAULT_INJECT", "mid_create")
+        .args(["create", "halfborn", "--repo", &repo_spec])
+        .assert()
+        .failure();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        let status = assert.get_output().status;
+        assert!(
+            status.signal() == Some(6) || status.code() == Some(134),
+            "expected SIGABRT, got {status:?}"
+        );
+    }
+
+    // Post-crash: partial data dir exists, but no meta file (write_meta never ran).
+    let meta_file = root.path().join("meta/halfborn.toml");
+    let data_dir = root.path().join("data/halfborn");
+    assert!(data_dir.exists(), "partial data dir should exist after the crash");
+    assert!(!meta_file.exists(), "meta should not exist (crash was before write_meta)");
+
+    // Recovery invocation (no fault env) reads the stale Create intent and removes
+    // the partial data dir.
+    jig_cmd(root.path(), mount.path())
+        .args(["list"])
+        .assert()
+        .success();
+
+    // No trace of the partial jig, and no stale intent.
+    assert!(!data_dir.exists(), "recovery should remove the partial data dir");
+    assert!(!meta_file.exists());
+    jig_cmd(root.path(), mount.path())
+        .args(["doctor"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("All clear"));
+
+    // Load-bearing: the name is fully reclaimed — a fresh create succeeds rather
+    // than failing with JigExists on leftover state.
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "halfborn", "--repo", &repo_spec])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Created jig \"halfborn\""));
+}
+
 // ============================================================================
 // jj-colocated fixture tests (Phase 5)
 //
