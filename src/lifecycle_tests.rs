@@ -1,14 +1,31 @@
-//! Stateful lifecycle tests — Hughes' state machine approach.
+//! Stateful lifecycle tests — Hughes' state-machine approach, made adversarial.
 //!
-//! Generates random sequences of jig lifecycle commands and verifies that
-//! invariants hold after every command. Uses proptest for generation.
+//! A `Model` tracks the expected set of jigs and VM→jig attachments. proptest
+//! generates a sequence of abstract [`Op`]s; each op is interpreted against the
+//! *live* model + system:
+//!
+//! * **Legal** ops are applied to the real system and to the model, then the five
+//!   on-disk invariants in [`check_invariants`] are asserted.
+//! * **Illegal** ops (precondition violations) are issued against the real system
+//!   and asserted to fail with the *exact* [`JigError`] variant the command source
+//!   returns. An illegal op must leave the model unchanged, so the same invariants
+//!   must still hold afterwards (they encode "disk matches model").
+//!
+//! The model is deliberately **single-threaded**: Phase 1 collapsed locking to a
+//! single global lock, so there is no interleaving of operations to model — this
+//! matches the real concurrency model rather than implying a richer one.
+//!
+//! Porting from the old hand-rolled `StdRng` + fixed-seed loop to `proptest!` means
+//! a failing sequence now **shrinks** to a minimal counterexample.
 
 use crate::cli::OutputFormat;
 use crate::commands;
 use crate::config::Config;
+use crate::error::JigError;
 use crate::exec::test_support::TestVmManager;
 use crate::intent;
 use crate::types::JigPaths;
+use proptest::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -46,6 +63,22 @@ impl Model {
 
     fn vm_is_free(&self, vm: &str) -> bool {
         !self.vm_to_jig.contains_key(vm)
+    }
+
+    fn detached_jigs(&self) -> Vec<String> {
+        self.jigs
+            .iter()
+            .filter(|n| self.vm_attached_to(n).is_none())
+            .cloned()
+            .collect()
+    }
+
+    fn attached_jigs(&self) -> Vec<String> {
+        self.jigs
+            .iter()
+            .filter(|n| self.vm_attached_to(n).is_some())
+            .cloned()
+            .collect()
     }
 }
 
@@ -89,11 +122,17 @@ impl TestHarness {
             _fixtures_dir: fixtures_dir,
         }
     }
+
+    fn repo_spec(&self) -> String {
+        format!("{}:rw", self.fixture_repo.display())
+    }
 }
 
 fn create_fixture_repo(dir: &std::path::Path) -> PathBuf {
     let repo = dir.join("fixture-repo");
     std::fs::create_dir_all(&repo).unwrap();
+    // Pass git identity via `-c` flags so the test does not depend on a global
+    // gitconfig (the nix-build sandbox has none).
     std::process::Command::new("git")
         .args(["init", "--initial-branch=main"])
         .current_dir(&repo)
@@ -124,7 +163,7 @@ fn create_fixture_repo(dir: &std::path::Path) -> PathBuf {
 }
 
 // ============================================================================
-// Commands — operations that mutate state
+// Concrete commands (legal moves) — operations that mutate state
 // ============================================================================
 
 #[derive(Debug, Clone)]
@@ -137,129 +176,16 @@ enum Cmd {
     Doctor,
 }
 
-/// Generate a command sequence that respects preconditions.
-fn generate_commands(model: &mut Model, _harness: &TestHarness, rng: &mut impl Rng) -> Vec<Cmd> {
-    let mut cmds = Vec::new();
-    let num_steps = rng.random_range(5..20);
-
-    let jig_names: Vec<String> = (0..6).map(|i| format!("jig-{i}")).collect();
-    let vm_names: Vec<String> = (0..3).map(|i| format!("vm-{i}")).collect();
-
-    for _ in 0..num_steps {
-        // Weight toward commands that have valid preconditions
-        let existing: Vec<_> = model.jigs.iter().cloned().collect();
-        let detached: Vec<_> = existing
-            .iter()
-            .filter(|n| model.vm_attached_to(n).is_none())
-            .cloned()
-            .collect();
-        let non_existing: Vec<_> = jig_names
-            .iter()
-            .filter(|n| !model.jig_exists(n))
-            .cloned()
-            .collect();
-        let free_vms: Vec<_> = vm_names
-            .iter()
-            .filter(|v| model.vm_is_free(v))
-            .cloned()
-            .collect();
-        let attached: Vec<_> = model
-            .jigs
-            .iter()
-            .filter(|n| model.vm_attached_to(n).is_some())
-            .cloned()
-            .collect();
-
-        // Build possible commands with weights
-        let mut options: Vec<(Cmd, u32)> = Vec::new();
-
-        if !non_existing.is_empty() {
-            let name = non_existing[rng.random_range(0..non_existing.len())].clone();
-            options.push((Cmd::Create { name }, 3));
-        }
-
-        if !detached.is_empty() {
-            let name = detached[rng.random_range(0..detached.len())].clone();
-            options.push((Cmd::Destroy { name }, 1));
-        }
-
-        if !detached.is_empty() && !free_vms.is_empty() {
-            let jig = detached[rng.random_range(0..detached.len())].clone();
-            let vm = free_vms[rng.random_range(0..free_vms.len())].clone();
-            options.push((Cmd::AttachVm { jig, vm }, 3));
-        }
-
-        if !attached.is_empty() {
-            let jig = attached[rng.random_range(0..attached.len())].clone();
-            options.push((Cmd::DetachVm { jig }, 2));
-        }
-
-        if !existing.is_empty() && !non_existing.is_empty() {
-            let source = existing[rng.random_range(0..existing.len())].clone();
-            let new_name = non_existing[rng.random_range(0..non_existing.len())].clone();
-            options.push((Cmd::Fork { source, new_name }, 2));
-        }
-
-        options.push((Cmd::Doctor, 1));
-
-        if options.is_empty() {
-            continue;
-        }
-
-        // Weighted selection
-        let total: u32 = options.iter().map(|(_, w)| *w).sum();
-        let mut pick = rng.random_range(0..total);
-        let mut chosen = None;
-        for (cmd, w) in &options {
-            if pick < *w {
-                chosen = Some(cmd.clone());
-                break;
-            }
-            pick -= w;
-        }
-        let cmd = chosen.unwrap_or_else(|| options.last().unwrap().0.clone());
-
-        // Apply to model
-        match &cmd {
-            Cmd::Create { name } => {
-                model.jigs.insert(name.clone());
-            }
-            Cmd::Destroy { name } => {
-                model.jigs.remove(name);
-            }
-            Cmd::AttachVm { jig, vm } => {
-                model.vm_to_jig.insert(vm.clone(), jig.clone());
-            }
-            Cmd::DetachVm { jig } => {
-                let vm = model
-                    .vm_attached_to(jig)
-                    .cloned()
-                    .expect("detach requires attachment");
-                model.vm_to_jig.remove(&vm);
-            }
-            Cmd::Fork { source: _, new_name } => {
-                model.jigs.insert(new_name.clone());
-            }
-            Cmd::Doctor => {}
-        }
-
-        cmds.push(cmd);
-    }
-
-    cmds
-}
-
-/// Execute a command against the real system.
-fn execute_cmd(cmd: &Cmd, harness: &TestHarness) {
+/// Execute a legal command against the real system, expecting success.
+fn execute_legal(cmd: &Cmd, harness: &TestHarness) {
     let format = OutputFormat::Human;
     match cmd {
         Cmd::Create { name } => {
-            let repo_spec = format!("{}:rw", harness.fixture_repo.display());
             commands::create::run(
                 &harness.config,
                 name,
                 None,
-                &[repo_spec],
+                &[harness.repo_spec()],
                 None,
                 &format,
             )
@@ -300,11 +226,79 @@ fn execute_cmd(cmd: &Cmd, harness: &TestHarness) {
     }
 }
 
+/// Apply a legal command's effect to the model.
+fn apply_to_model(cmd: &Cmd, model: &mut Model) {
+    match cmd {
+        Cmd::Create { name } => {
+            model.jigs.insert(name.clone());
+        }
+        Cmd::Destroy { name } => {
+            model.jigs.remove(name);
+        }
+        Cmd::AttachVm { jig, vm } => {
+            model.vm_to_jig.insert(vm.clone(), jig.clone());
+        }
+        Cmd::DetachVm { jig } => {
+            let vm = model
+                .vm_attached_to(jig)
+                .cloned()
+                .expect("detach requires attachment");
+            model.vm_to_jig.remove(&vm);
+        }
+        Cmd::Fork { new_name, .. } => {
+            model.jigs.insert(new_name.clone());
+        }
+        Cmd::Doctor => {}
+    }
+}
+
 // ============================================================================
-// Invariant checks — run after every command (Hughes' approach)
+// Illegal moves — each must be rejected with a specific JigError variant
 // ============================================================================
 
-fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd) {
+/// The expected failure category for an illegal move. We match on the concrete
+/// `JigError` variant so a change in production behaviour (e.g. a different
+/// variant) fails the test loudly rather than silently passing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExpectedErr {
+    /// Attach a VM already attached to a *different* jig.
+    VmAlreadyAttached,
+    /// Attach a second VM to a jig that already has one.
+    JigAlreadyHasVm,
+    /// Destroy a jig with a VM attached.
+    VmAttached,
+    /// Create / fork onto a name that already exists.
+    JigExists,
+    /// Operate on a jig that does not exist.
+    JigNotFound,
+    /// Detach a jig that has no VM attached.
+    NoVmAttached,
+}
+
+/// Assert that `result` is the expected error variant. Returns the rendered error
+/// in `Ok` panics via `prop_assert`-style failure is not available here (this is
+/// called from inside `proptest!`), so we panic on mismatch — proptest treats a
+/// panic in the body as a failing case and shrinks it.
+fn assert_rejected(result: Result<(), JigError>, expected: ExpectedErr, ctx: &str) {
+    match (&result, expected) {
+        (Err(JigError::VmAlreadyAttached { .. }), ExpectedErr::VmAlreadyAttached)
+        | (Err(JigError::JigAlreadyHasVm { .. }), ExpectedErr::JigAlreadyHasVm)
+        | (Err(JigError::VmAttached { .. }), ExpectedErr::VmAttached)
+        | (Err(JigError::JigExists { .. }), ExpectedErr::JigExists)
+        | (Err(JigError::JigNotFound { .. }), ExpectedErr::JigNotFound)
+        | (Err(JigError::NoVmAttached { .. }), ExpectedErr::NoVmAttached) => {}
+        (Ok(()), _) => panic!("{ctx}: expected {expected:?} but command SUCCEEDED"),
+        (Err(other), _) => {
+            panic!("{ctx}: expected {expected:?} but got {other:?}")
+        }
+    }
+}
+
+// ============================================================================
+// Invariant checks — run after every step (Hughes' approach)
+// ============================================================================
+
+fn check_invariants(model: &Model, harness: &TestHarness, step: usize, ctx: &str) {
     let root = &harness.config.root;
     let mount = &harness.config.mount_dir;
 
@@ -314,11 +308,11 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
         let paths = JigPaths::new(root, name);
         assert!(
             paths.meta_file.exists(),
-            "step {step} ({cmd:?}): meta file missing for jig {name}"
+            "step {step} ({ctx}): meta file missing for jig {name}"
         );
         assert!(
             paths.data_dir.is_dir(),
-            "step {step} ({cmd:?}): data dir missing for jig {name}"
+            "step {step} ({ctx}): data dir missing for jig {name}"
         );
     }
 
@@ -336,7 +330,7 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
                     }
                     assert!(
                         model.jig_exists(stem),
-                        "step {step} ({cmd:?}): orphaned meta file for {stem}"
+                        "step {step} ({ctx}): orphaned meta file for {stem}"
                     );
                 }
             }
@@ -350,7 +344,7 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
                 let name = entry.file_name().to_string_lossy().to_string();
                 assert!(
                     model.jig_exists(&name),
-                    "step {step} ({cmd:?}): orphaned data dir for {name}"
+                    "step {step} ({ctx}): orphaned data dir for {name}"
                 );
             }
         }
@@ -362,13 +356,13 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
         let link = mount.join(vm);
         assert!(
             link.is_symlink(),
-            "step {step} ({cmd:?}): expected symlink for VM {vm} -> jig {jig}"
+            "step {step} ({ctx}): expected symlink for VM {vm} -> jig {jig}"
         );
         let target = std::fs::read_link(&link).unwrap();
         let expected = JigPaths::new(root, jig).data_dir;
         assert_eq!(
             target, expected,
-            "step {step} ({cmd:?}): symlink target mismatch for VM {vm}"
+            "step {step} ({ctx}): symlink target mismatch for VM {vm}"
         );
     }
 
@@ -381,7 +375,7 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
                 let name = entry.file_name().to_string_lossy().to_string();
                 assert!(
                     expected_vms.contains(&name),
-                    "step {step} ({cmd:?}): unexpected symlink for VM {name}"
+                    "step {step} ({ctx}): unexpected symlink for VM {name}"
                 );
             }
         }
@@ -390,92 +384,428 @@ fn check_invariants(model: &Model, harness: &TestHarness, step: usize, cmd: &Cmd
     // Invariant 4: directory structure completeness
     for name in &model.jigs {
         let paths = JigPaths::new(root, name);
-        assert!(paths.repos_writable.is_dir(), "step {step}: missing repos/writable for {name}");
-        assert!(paths.repos_readonly.is_dir(), "step {step}: missing repos/readonly for {name}");
-        assert!(paths.artifacts.is_dir(), "step {step}: missing artifacts for {name}");
-        assert!(paths.workspaces.is_dir(), "step {step}: missing workspaces for {name}");
+        assert!(
+            paths.repos_writable.is_dir(),
+            "step {step}: missing repos/writable for {name}"
+        );
+        assert!(
+            paths.repos_readonly.is_dir(),
+            "step {step}: missing repos/readonly for {name}"
+        );
+        assert!(
+            paths.artifacts.is_dir(),
+            "step {step}: missing artifacts for {name}"
+        );
+        assert!(
+            paths.workspaces.is_dir(),
+            "step {step}: missing workspaces for {name}"
+        );
     }
 
     // Invariant 5: no stale intent logs
     let stale = intent::check_stale_intents(root).unwrap();
     assert!(
         stale.is_empty(),
-        "step {step} ({cmd:?}): stale intent logs found: {stale:?}"
+        "step {step} ({ctx}): stale intent logs found: {stale:?}"
     );
 }
 
 // ============================================================================
-// Test runner — uses simple RNG seeding for reproducibility
+// Abstract operation requests — what proptest generates
 // ============================================================================
 
-use rand::Rng;
-use rand::RngExt;
-use rand::SeedableRng;
+/// Fixed, bounded name pools so generation stays small and shrinkable. Indices
+/// are taken modulo the pool size in the interpreter.
+const NUM_JIG_SLOTS: usize = 6;
+const NUM_VM_SLOTS: usize = 3;
 
-#[test]
-fn lifecycle_state_machine_deterministic() {
-    // Run multiple seeds to explore different command sequences
-    for seed in 0..20u64 {
-        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-        let harness = TestHarness::new();
-        let mut model = Model::new();
+fn jig_name(i: usize) -> String {
+    format!("jig-{}", i % NUM_JIG_SLOTS)
+}
 
-        let cmds = generate_commands(&mut model, &harness, &mut rng);
+fn vm_name(i: usize) -> String {
+    format!("vm-{}", i % NUM_VM_SLOTS)
+}
 
-        // Reset model — we'll rebuild it as we execute
-        let mut model = Model::new();
+/// An abstract op request. The interpreter resolves each against the live model:
+/// legal-intent ops are made legal by picking a suitable target (and skipped if no
+/// target exists); illegal-intent ops are made illegal (and skipped if the system
+/// can't currently be driven into that error, e.g. "double create" with no jigs).
+#[derive(Debug, Clone)]
+enum Op {
+    // --- Legal-intent ops (interpreter picks a precondition-satisfying target) ---
+    Create { slot: usize },
+    Destroy { which: usize },
+    Attach { which: usize, vm: usize },
+    Detach { which: usize },
+    Fork { src: usize, slot: usize },
+    Doctor,
 
-        for (step, cmd) in cmds.iter().enumerate() {
-            execute_cmd(cmd, &harness);
+    // --- Illegal-intent ops (interpreter drives the system into a rejection) ---
+    /// Attach a VM that is already attached to another jig.
+    IllegalAttachBusyVm,
+    /// Attach a second VM to a jig that already has one.
+    IllegalAttachBusyJig,
+    /// Destroy a jig that has a VM attached.
+    IllegalDestroyAttached,
+    /// Create a jig whose name already exists.
+    IllegalDoubleCreate,
+    /// Fork onto an existing name.
+    IllegalForkExisting,
+    /// Destroy a jig that does not exist.
+    IllegalDestroyMissing { slot: usize },
+    /// Attach to a jig that does not exist.
+    IllegalAttachMissing { slot: usize, vm: usize },
+    /// Detach a jig that does not exist.
+    IllegalDetachMissing { slot: usize },
+    /// Detach a jig that has no VM attached.
+    IllegalDetachNoVm,
+}
 
-            // Update model after execution
-            match cmd {
-                Cmd::Create { name } => {
-                    model.jigs.insert(name.clone());
-                }
-                Cmd::Destroy { name } => {
-                    model.jigs.remove(name);
-                }
-                Cmd::AttachVm { jig, vm } => {
-                    model.vm_to_jig.insert(vm.clone(), jig.clone());
-                }
-                Cmd::DetachVm { jig } => {
-                    let vm = model
-                        .vm_to_jig
-                        .iter()
-                        .find(|(_, b)| b.as_str() == jig)
-                        .map(|(v, _)| v.clone())
-                        .unwrap();
-                    model.vm_to_jig.remove(&vm);
-                }
-                Cmd::Fork { source: _, new_name } => {
-                    model.jigs.insert(new_name.clone());
-                }
-                Cmd::Doctor => {}
+fn op_strategy() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        // Weight legal ops higher so sequences make progress and reach states
+        // where illegal moves are meaningful.
+        3 => (0..NUM_JIG_SLOTS).prop_map(|slot| Op::Create { slot }),
+        2 => any::<usize>().prop_map(|which| Op::Attach { which, vm: which % NUM_VM_SLOTS }),
+        2 => any::<usize>().prop_map(|which| Op::Detach { which }),
+        1 => any::<usize>().prop_map(|which| Op::Destroy { which }),
+        2 => (any::<usize>(), 0..NUM_JIG_SLOTS).prop_map(|(src, slot)| Op::Fork { src, slot }),
+        1 => Just(Op::Doctor),
+        // Illegal ops.
+        1 => Just(Op::IllegalAttachBusyVm),
+        1 => Just(Op::IllegalAttachBusyJig),
+        1 => Just(Op::IllegalDestroyAttached),
+        1 => Just(Op::IllegalDoubleCreate),
+        1 => Just(Op::IllegalForkExisting),
+        1 => (0..NUM_JIG_SLOTS).prop_map(|slot| Op::IllegalDestroyMissing { slot }),
+        1 => (0..NUM_JIG_SLOTS, 0..NUM_VM_SLOTS)
+            .prop_map(|(slot, vm)| Op::IllegalAttachMissing { slot, vm }),
+        1 => (0..NUM_JIG_SLOTS).prop_map(|slot| Op::IllegalDetachMissing { slot }),
+        1 => Just(Op::IllegalDetachNoVm),
+    ]
+}
+
+/// Pick the first name from `pool` not in `model.jigs`, if any.
+fn free_slot(model: &Model) -> Option<String> {
+    (0..NUM_JIG_SLOTS)
+        .map(jig_name)
+        .find(|n| !model.jig_exists(n))
+}
+
+/// Pick a jig name that is NOT in the model (for "nonexistent jig" ops).
+fn missing_jig(model: &Model, slot: usize) -> Option<String> {
+    (0..NUM_JIG_SLOTS)
+        .map(|i| jig_name(slot + i))
+        .find(|n| !model.jig_exists(n))
+}
+
+fn free_vm(model: &Model) -> Option<String> {
+    (0..NUM_VM_SLOTS).map(vm_name).find(|v| model.vm_is_free(v))
+}
+
+/// Interpret one abstract op against the live model + harness.
+///
+/// Returns `true` if the op did something (legal applied, or illegal asserted),
+/// `false` if it was a no-op because the precondition for the move could not be
+/// arranged in the current state (e.g. "double create" with zero jigs).
+fn interpret(op: &Op, model: &mut Model, harness: &TestHarness) -> bool {
+    let format = OutputFormat::Human;
+    match op {
+        // ---- Legal-intent ops ----
+        Op::Create { slot } => match free_slot(model) {
+            Some(_) => {
+                // Resolve relative to `slot` for variety, falling back to any free.
+                let name = (0..NUM_JIG_SLOTS)
+                    .map(|i| jig_name(slot + i))
+                    .find(|n| !model.jig_exists(n))
+                    .unwrap();
+                let cmd = Cmd::Create { name };
+                execute_legal(&cmd, harness);
+                apply_to_model(&cmd, model);
+                true
             }
+            None => false,
+        },
+        Op::Destroy { which } => {
+            let detached = model.detached_jigs();
+            if detached.is_empty() {
+                return false;
+            }
+            let name = detached[which % detached.len()].clone();
+            let cmd = Cmd::Destroy { name };
+            execute_legal(&cmd, harness);
+            apply_to_model(&cmd, model);
+            true
+        }
+        Op::Attach { which, vm } => {
+            let detached = model.detached_jigs();
+            if detached.is_empty() {
+                return false;
+            }
+            let Some(free) = (0..NUM_VM_SLOTS)
+                .map(|i| vm_name(vm + i))
+                .find(|v| model.vm_is_free(v))
+            else {
+                return false;
+            };
+            let jig = detached[which % detached.len()].clone();
+            let cmd = Cmd::AttachVm { jig, vm: free };
+            execute_legal(&cmd, harness);
+            apply_to_model(&cmd, model);
+            true
+        }
+        Op::Detach { which } => {
+            let attached = model.attached_jigs();
+            if attached.is_empty() {
+                return false;
+            }
+            let jig = attached[which % attached.len()].clone();
+            let cmd = Cmd::DetachVm { jig };
+            execute_legal(&cmd, harness);
+            apply_to_model(&cmd, model);
+            true
+        }
+        Op::Fork { src, slot } => {
+            let existing: Vec<_> = model.jigs.iter().cloned().collect();
+            if existing.is_empty() {
+                return false;
+            }
+            let Some(new_name) = (0..NUM_JIG_SLOTS)
+                .map(|i| jig_name(slot + i))
+                .find(|n| !model.jig_exists(n))
+            else {
+                return false;
+            };
+            let source = existing[src % existing.len()].clone();
+            let cmd = Cmd::Fork { source, new_name };
+            execute_legal(&cmd, harness);
+            apply_to_model(&cmd, model);
+            true
+        }
+        Op::Doctor => {
+            execute_legal(&Cmd::Doctor, harness);
+            true
+        }
 
-            check_invariants(&model, &harness, step, cmd);
+        // ---- Illegal-intent ops: assert rejection, model unchanged ----
+        Op::IllegalAttachBusyVm => {
+            // Need a VM attached to jig A, plus a different detached jig B.
+            let attached = model.attached_jigs();
+            let detached = model.detached_jigs();
+            if attached.is_empty() || detached.is_empty() {
+                return false;
+            }
+            let busy_jig = &attached[0];
+            let busy_vm = model.vm_attached_to(busy_jig).unwrap().clone();
+            let target = detached[0].clone();
+            let result = commands::attach::run_with_vm_manager(
+                &harness.config,
+                &target,
+                &busy_vm,
+                &harness.vm_mgr,
+                &format,
+            );
+            assert_rejected(
+                result,
+                ExpectedErr::VmAlreadyAttached,
+                &format!("attach busy vm {busy_vm} to {target}"),
+            );
+            true
+        }
+        Op::IllegalAttachBusyJig => {
+            // Need a jig with a VM, plus a free VM to attach as a second.
+            let attached = model.attached_jigs();
+            if attached.is_empty() {
+                return false;
+            }
+            let Some(free) = free_vm(model) else {
+                return false;
+            };
+            let jig = attached[0].clone();
+            let result = commands::attach::run_with_vm_manager(
+                &harness.config,
+                &jig,
+                &free,
+                &harness.vm_mgr,
+                &format,
+            );
+            assert_rejected(
+                result,
+                ExpectedErr::JigAlreadyHasVm,
+                &format!("attach second vm {free} to {jig}"),
+            );
+            true
+        }
+        Op::IllegalDestroyAttached => {
+            let attached = model.attached_jigs();
+            if attached.is_empty() {
+                return false;
+            }
+            let jig = attached[0].clone();
+            let result = commands::destroy::run(&harness.config, &jig, true, &format);
+            assert_rejected(
+                result,
+                ExpectedErr::VmAttached,
+                &format!("destroy attached jig {jig}"),
+            );
+            true
+        }
+        Op::IllegalDoubleCreate => {
+            let existing: Vec<_> = model.jigs.iter().cloned().collect();
+            if existing.is_empty() {
+                return false;
+            }
+            let name = existing[0].clone();
+            let result = commands::create::run(
+                &harness.config,
+                &name,
+                None,
+                &[harness.repo_spec()],
+                None,
+                &format,
+            );
+            assert_rejected(
+                result,
+                ExpectedErr::JigExists,
+                &format!("double-create {name}"),
+            );
+            true
+        }
+        Op::IllegalForkExisting => {
+            let existing: Vec<_> = model.jigs.iter().cloned().collect();
+            if existing.len() < 2 {
+                return false;
+            }
+            let source = existing[0].clone();
+            let target = existing[1].clone();
+            let result =
+                commands::fork::run(&harness.config, &source, &target, None, &format);
+            assert_rejected(
+                result,
+                ExpectedErr::JigExists,
+                &format!("fork {source} onto existing {target}"),
+            );
+            true
+        }
+        Op::IllegalDestroyMissing { slot } => {
+            let Some(name) = missing_jig(model, *slot) else {
+                return false;
+            };
+            let result = commands::destroy::run(&harness.config, &name, true, &format);
+            assert_rejected(
+                result,
+                ExpectedErr::JigNotFound,
+                &format!("destroy missing {name}"),
+            );
+            true
+        }
+        Op::IllegalAttachMissing { slot, vm } => {
+            let Some(name) = missing_jig(model, *slot) else {
+                return false;
+            };
+            let vm = vm_name(*vm);
+            let result = commands::attach::run_with_vm_manager(
+                &harness.config,
+                &name,
+                &vm,
+                &harness.vm_mgr,
+                &format,
+            );
+            assert_rejected(
+                result,
+                ExpectedErr::JigNotFound,
+                &format!("attach to missing {name}"),
+            );
+            true
+        }
+        Op::IllegalDetachMissing { slot } => {
+            let Some(name) = missing_jig(model, *slot) else {
+                return false;
+            };
+            let result = commands::detach::run_with_vm_manager(
+                &harness.config,
+                &name,
+                None,
+                &harness.vm_mgr,
+                &format,
+            );
+            assert_rejected(
+                result,
+                ExpectedErr::JigNotFound,
+                &format!("detach missing {name}"),
+            );
+            true
+        }
+        Op::IllegalDetachNoVm => {
+            let detached = model.detached_jigs();
+            if detached.is_empty() {
+                return false;
+            }
+            let jig = detached[0].clone();
+            let result = commands::detach::run_with_vm_manager(
+                &harness.config,
+                &jig,
+                None,
+                &harness.vm_mgr,
+                &format,
+            );
+            assert_rejected(
+                result,
+                ExpectedErr::NoVmAttached,
+                &format!("detach jig with no vm {jig}"),
+            );
+            true
         }
     }
 }
+
+// ============================================================================
+// proptest runner — failing sequences shrink to a minimal counterexample
+// ============================================================================
+
+proptest! {
+    // Lifecycle steps shell out to git (fixture repo per case), so each case is
+    // comparatively slow. Keep the case count modest so `nix build` stays fast
+    // while still exploring many interleavings of legal and illegal moves.
+    #![proptest_config(ProptestConfig {
+        cases: 48,
+        max_shrink_iters: 256,
+        ..ProptestConfig::default()
+    })]
+
+    /// Drive the system through a generated sequence of legal and illegal ops,
+    /// asserting invariants (disk matches model) after every step.
+    #[test]
+    fn lifecycle_state_machine(ops in prop::collection::vec(op_strategy(), 1..24)) {
+        let harness = TestHarness::new();
+        let mut model = Model::new();
+
+        for (step, op) in ops.iter().enumerate() {
+            let did_something = interpret(op, &mut model, &harness);
+            // Invariants must hold whether the op was legal-applied, illegal-rejected,
+            // or skipped — an illegal move must not change on-disk state, and the
+            // model is unchanged for skips.
+            let _ = did_something;
+            check_invariants(&model, &harness, step, &format!("{op:?}"));
+        }
+    }
+}
+
+// ============================================================================
+// Standalone property-style tests (kept from the original suite)
+// ============================================================================
 
 /// The "master property" (Hughes): create-then-destroy leaves no trace.
 #[test]
 fn create_destroy_leaves_no_trace() {
     let harness = TestHarness::new();
-    let repo_spec = format!("{}:rw", harness.fixture_repo.display());
+    let repo_spec = harness.repo_spec();
     let format = OutputFormat::Human;
 
     // Create
-    commands::create::run(
-        &harness.config,
-        "ephemeral",
-        None,
-        &[repo_spec],
-        None,
-        &format,
-    )
-    .unwrap();
+    commands::create::run(&harness.config, "ephemeral", None, &[repo_spec], None, &format)
+        .unwrap();
 
     // Verify exists
     assert!(JigPaths::new(&harness.config.root, "ephemeral")
@@ -498,18 +828,11 @@ fn create_destroy_leaves_no_trace() {
 #[test]
 fn attach_detach_roundtrip() {
     let harness = TestHarness::new();
-    let repo_spec = format!("{}:rw", harness.fixture_repo.display());
+    let repo_spec = harness.repo_spec();
     let format = OutputFormat::Human;
 
-    commands::create::run(
-        &harness.config,
-        "roundtrip",
-        None,
-        &[repo_spec],
-        None,
-        &format,
-    )
-    .unwrap();
+    commands::create::run(&harness.config, "roundtrip", None, &[repo_spec], None, &format)
+        .unwrap();
 
     // Verify jig exists before attach
     let _pre_meta = commands::helpers::read_meta(&harness.config.root, "roundtrip").unwrap();
@@ -550,7 +873,7 @@ fn attach_detach_roundtrip() {
 #[test]
 fn fork_independence() {
     let harness = TestHarness::new();
-    let repo_spec = format!("{}:rw", harness.fixture_repo.display());
+    let repo_spec = harness.repo_spec();
     let format = OutputFormat::Human;
 
     commands::create::run(
@@ -563,14 +886,7 @@ fn fork_independence() {
     )
     .unwrap();
 
-    commands::fork::run(
-        &harness.config,
-        "parent",
-        "child",
-        Some("the child"),
-        &format,
-    )
-    .unwrap();
+    commands::fork::run(&harness.config, "parent", "child", Some("the child"), &format).unwrap();
 
     // Destroy parent
     commands::destroy::run(&harness.config, "parent", true, &format).unwrap();
@@ -578,10 +894,7 @@ fn fork_independence() {
     // Child still exists and is healthy
     let child_meta = commands::helpers::read_meta(&harness.config.root, "child").unwrap();
     assert_eq!(child_meta.jig.name, "child");
-    assert_eq!(
-        child_meta.jig.description.as_deref(),
-        Some("the child")
-    );
+    assert_eq!(child_meta.jig.description.as_deref(), Some("the child"));
     assert_eq!(child_meta.jig.state, crate::types::JigState::Active);
 
     // Directory structure is intact
