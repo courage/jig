@@ -79,8 +79,9 @@ fn attach_locked(
         }
     }
 
-    // 6. Write intent log
-    let intent_path = crate::intent::write_intent(
+    // 6. Write intent log (SymlinkUpdated). Advanced to VmStarted below once the
+    // symlink exists; the file is overwritten in place (keyed on jig + vm).
+    crate::intent::write_intent(
         &config.root,
         &IntentLog {
             operation: Operation::Attach {
@@ -112,6 +113,25 @@ fn attach_locked(
     }
     let link_path = config.mount_dir.join(vm_name);
     crate::fs::atomic_symlink(&paths.data_dir, &link_path)?;
+
+    // 8b. Advance the intent to VmStarted before starting the VM. `intent_filename`
+    // keys on jig + vm (not phase), so this overwrites the same file in place. If
+    // the process dies after `vm_mgr.start()` but before `clear_intent`, recovery
+    // now reads VmStarted and stops the VM as well as removing the symlink —
+    // without this, recovery would leave an orphaned, still-running VM pointed at
+    // a vanished mount.
+    let intent_path = crate::intent::write_intent(
+        &config.root,
+        &IntentLog {
+            operation: Operation::Attach {
+                jig: jig_name.to_string(),
+                vm: vm_name.to_string(),
+                phase: AttachPhase::VmStarted,
+            },
+            started: Utc::now(),
+            pid: std::process::id(),
+        },
+    )?;
 
     // 9. Start VM
     if let Err(e) = vm_mgr.start(vm_name) {
