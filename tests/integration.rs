@@ -1728,6 +1728,55 @@ fn test_jj_merge_no_warning_for_mid_edit_working_copy() {
 }
 
 #[test]
+fn test_jj_merge_targets_requested_branch_not_head() {
+    // Regression: merge must advance the requested branch (`<remote>/<branch>`),
+    // not whatever the jig copy's detached git HEAD points at. Here `main` stays
+    // at init while a different bookmark `feature` carries the work AND the jig's
+    // HEAD sits on it. `jig merge` (branch=main) must be a no-op, NOT a
+    // fast-forward of the source's main to feature's commit.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let iso_home = root.path().join(".jig-jj-home");
+    let source = create_jj_fixture_repo(fixtures.path());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-branch", "--repo", &format!("{}:rw", source.display())])
+        .assert()
+        .success();
+    let jig_repo = root.path().join("data/jj-branch/repos/writable/jj-fixture-repo");
+
+    let init = branch_oid(&source, "main");
+    // Work on `feature`, then `jj new` so the jig's git HEAD (=@-) lands on
+    // feature's commit while `main` stays at init.
+    std::fs::write(jig_repo.join("f.txt"), "feature work\n").unwrap();
+    jj(&jig_repo, &["describe", "-m", "feature work"]);
+    jj(&jig_repo, &["bookmark", "set", "feature", "-r", "@"]);
+    jj(&jig_repo, &["new"]);
+    // Sanity: the jig's detached HEAD is on feature's tip, not main.
+    let feature_oid = git_ref_oid(&jig_repo, "refs/heads/feature").unwrap();
+    assert_eq!(git_ref_oid(&jig_repo, "HEAD").unwrap(), feature_oid);
+
+    // Merge main: must NOT advance source main to feature's commit.
+    jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
+        .args(["merge", "jj-branch"])
+        .assert()
+        .success();
+    assert_eq!(
+        branch_oid(&source, "main"),
+        init,
+        "merge --branch main must not fast-forward to a different bookmark's commit"
+    );
+
+    // Merging a branch the jig copy does not have errors clearly.
+    jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
+        .args(["merge", "jj-branch", "--branch", "no-such-branch"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no branch \"no-such-branch\""));
+}
+
+#[test]
 fn test_jj_destroy_blocked_by_unmerged_bookmark() {
     // Covers: destroy's unmerged-work check against real jj bookmarks where
     // `jj git export` succeeds and reveals unmerged work → blocked with

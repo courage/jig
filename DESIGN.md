@@ -582,11 +582,12 @@ those changes will not be included in the merge.
 branches, not arbitrary commits, so committed work on no bookmark has no branch
 ref to fetch and is left behind. This is the "I committed in jj but never
 advanced a bookmark, so merge did nothing" trap, and it is independent of
-whether the agent used a separate jj workspace. (Branch *selection* is a
-separate, pre-existing concern: `resolve_fetch_head` resolves the fetched head
-via `<remote>/HEAD`/`FETCH_HEAD` rather than `<remote>/<branch>`, which git can
-point at a non-target branch when the jig copy's detached HEAD coincides with
-one.) After the merge, if jj is available, merge runs
+whether the agent used a separate jj workspace. Merge resolves the requested
+branch as `<remote>/<branch>` (not `<remote>/HEAD`/`FETCH_HEAD`), so it advances
+exactly that branch and never fast-forwards to a different bookmark just because
+the jig copy's detached git HEAD happens to sit on it; if the jig has no such
+branch, merge errors rather than merging some other ref. After the merge, if jj
+is available, merge runs
 `mutable() ~ ::bookmarks() ~ empty() ~ working_copies()` against the jig copy
 and, when it is non-empty, prints an advisory warning listing those commits and
 suggesting `jj bookmark set <branch> -r <rev>`. The `~ working_copies()` term

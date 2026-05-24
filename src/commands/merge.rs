@@ -184,8 +184,8 @@ fn do_merge(
     // Fetch from jig copy into source repo
     crate::exec::git::fetch_remote(source_path, temp_remote)?;
 
-    // Resolve FETCH_HEAD (what we just fetched)
-    let fetch_head = resolve_fetch_head(source_path, temp_remote)?;
+    // Resolve the tip of the requested branch as fetched from the jig copy.
+    let fetch_head = resolve_fetched_branch(source_path, temp_remote, branch, jig_name)?;
 
     // Determine whether advancing `branch` to the fetched head is a
     // fast-forward (i.e. the current branch tip is an ancestor of the fetch).
@@ -235,13 +235,31 @@ fn do_merge(
     }
 }
 
-/// Resolve the fetched HEAD, trying the remote tracking ref first, then FETCH_HEAD.
-fn resolve_fetch_head(source_path: &std::path::Path, temp_remote: &str) -> Result<String, JigError> {
-    let remote_head = format!("{temp_remote}/HEAD");
-    crate::exec::git::rev_parse(source_path, &remote_head)
-        .or_else(|_| crate::exec::git::rev_parse(source_path, "FETCH_HEAD"))
-        .map_err(|_| JigError::Command {
-            context: "merge".to_string(),
-            detail: "Could not resolve fetched HEAD".to_string(),
-        })
+/// Resolve the commit that `branch` points to in the just-fetched remote
+/// (`<remote>/<branch>`).
+///
+/// We resolve the *requested branch* rather than `<remote>/HEAD` or
+/// `FETCH_HEAD`. A colocated jig copy's git HEAD is detached at the working-copy
+/// commit, and `git fetch` populates `refs/remotes/<remote>/HEAD` to whichever
+/// branch shares that tip — so resolving HEAD could fast-forward `branch` to a
+/// *different* bookmark's commit. Targeting `<remote>/<branch>` makes merge
+/// advance exactly the branch the caller asked for.
+///
+/// If the jig copy has no such branch, the work to merge was never put on a
+/// `<branch>` bookmark; we say so rather than silently merging some other ref.
+fn resolve_fetched_branch(
+    source_path: &std::path::Path,
+    temp_remote: &str,
+    branch: &str,
+    jig_name: &str,
+) -> Result<String, JigError> {
+    let remote_ref = format!("{temp_remote}/{branch}");
+    crate::exec::git::rev_parse(source_path, &remote_ref).map_err(|_| JigError::Command {
+        context: format!("merge from jig \"{jig_name}\""),
+        detail: format!(
+            "The jig copy has no branch \"{branch}\" to merge.\n\
+             Bookmark the work in the jig (jj bookmark set {branch} -r <rev>) and retry, \
+             or pass --branch <name> to merge a different bookmark."
+        ),
+    })
 }
