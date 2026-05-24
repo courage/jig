@@ -55,6 +55,7 @@ fn destroy_locked(
     if !force {
         let paths = JigPaths::new(&config.root, name);
         let mut unmerged_details = Vec::new();
+        let mut workspace_details = Vec::new();
 
         for repo in meta.repos.iter().filter(|r| r.writable) {
             let jig_repo_path = paths.repos_writable.join(&repo.name);
@@ -86,6 +87,21 @@ fn destroy_locked(
             // rather than trust the git-only view.
             let unmerged = if is_jj {
                 if crate::exec::jj::git_export(&jig_repo_path)? {
+                    // Any workspace other than this (primary) one cannot be
+                    // snapshotted from here — jj exposes no path to reach it —
+                    // so its un-snapshotted on-disk edits are invisible to the
+                    // unmerged check below. Refuse rather than assume clean.
+                    let others = crate::exec::jj::other_workspaces(&jig_repo_path)?;
+                    if !others.is_empty() {
+                        workspace_details.push(format!(
+                            "  repo \"{}\" ({} workspace{}): {}",
+                            repo.name,
+                            others.len(),
+                            if others.len() == 1 { "" } else { "s" },
+                            others.join(", "),
+                        ));
+                    }
+
                     // Fetch the source through a jj-owned temp remote so its
                     // bookmarks are visible to the revset and are forgotten on
                     // cleanup (no `<bookmark>@jig-check-*` residue in jj).
@@ -136,10 +152,19 @@ fn destroy_locked(
             }
         }
 
+        // Concrete unmerged commits take priority over the workspace backstop:
+        // they name the actual work at risk. If none, an unverifiable workspace
+        // still blocks (strict: it may hide un-snapshotted edits we cannot see).
         if !unmerged_details.is_empty() {
             return Err(JigError::UnmergedWork {
                 name: name.to_string(),
                 detail: unmerged_details.join("\n"),
+            });
+        }
+        if !workspace_details.is_empty() {
+            return Err(JigError::UnverifiableWorkspaces {
+                name: name.to_string(),
+                detail: workspace_details.join("\n"),
             });
         }
     }

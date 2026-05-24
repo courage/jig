@@ -366,12 +366,12 @@ irreversible.
 Steps:
 1. Validate: no VM is attached to this jig (check symlinks). If one is,
    error — detach first.
-2. Check for unmerged work: for each writable repo, compare git branch tips
-   in the jig copy against the source repo. If any commits exist on local
-   branches that are not reachable from the source repo's branches, list them
-   and abort unless `--force` is provided. The check uses the same visibility
-   boundary as merge: only commits reflected in git refs (after
-   `jj git export`) are considered. See "Visibility boundary for destroy" below.
+2. Check for unmerged work: for each writable repo, list work in the jig copy
+   that is not reachable from the source repo, and abort unless `--force` is
+   provided. For a colocated repo this protects all committed jj work, not just
+   what is reflected in git refs, and strictly refuses when a non-primary jj
+   workspace cannot be verified. See "Visibility boundary for destroy" below for
+   exactly what is and isn't visible.
 3. Delete `<jig-root>/data/<jig-name>/`.
 4. Delete `<jig-root>/meta/<jig-name>.toml`.
 
@@ -396,22 +396,45 @@ How the check is run depends on whether jj is colocated and available:
   (`git log --branches --not --remotes=<source>`).
 - **Colocated repo, jj available**: query jj directly. The source is fetched
   through a temporary jj-managed remote (`jj git remote add` / `jj git fetch`),
-  then the check lists non-empty commits reachable from any visible head that
-  are not in the ancestry of any source bookmark
-  (`::visible_heads() ~ ::remote_bookmarks(remote=exact:"<source>") ~ empty()`).
-  This sees committed-but-unbookmarked work and uncommitted working-copy changes
-  (which jj auto-commits), neither of which the git-only check can see. The
-  revset is deliberately config-independent — it does **not** use `mutable()`,
-  because `mutable()` is driven by the host's `immutable_heads()` config and an
-  overly-broad setting would shrink it and let this irreversible gate under-
-  report. The remote is removed with `jj git remote remove`, which also forgets
-  the fetched remote-tracking bookmarks, so the check leaves no residue in jj's
-  view. `jj git export` is run first and doubles as the availability probe.
+  then the check lists commits reachable from any visible head that are not in
+  the ancestry of any source bookmark and are not *blank*
+  (`::visible_heads() ~ ::remote_bookmarks(remote=exact:"<source>") ~ (empty() & description(exact:""))`).
+  A *blank* commit — empty tree **and** no description — is the trivial fresh
+  working copy jj stacks on top; everything else is guarded. Excluding only
+  blank commits (rather than every `empty()` commit) matters because jj records
+  a commit's *description* the instant `jj describe` runs, while file edits are
+  recorded only on snapshot: a described change whose edits are not yet
+  snapshotted reads as `empty()` but is real work, and a bare `~ empty()` would
+  drop it. This sees committed-but-unbookmarked work and uncommitted
+  working-copy changes (which jj auto-commits), neither of which the git-only
+  check can see. The revset is deliberately config-independent — it does **not**
+  use `mutable()`, because `mutable()` is driven by the host's
+  `immutable_heads()` config and an overly-broad setting would shrink it and let
+  this irreversible gate under-report. The remote is removed with `jj git remote
+  remove`, which also forgets the fetched remote-tracking bookmarks, so the
+  check leaves no residue in jj's view. `jj git export` is run first and doubles
+  as the availability probe.
 - **Colocated repo, jj unavailable** (jj not installed, or `jj git export`
   failed): the git-only view may look clean while unbookmarked or uncommitted
   jj work is present, and there is no way to verify from the host. Destroy is
   blocked. The `.jj/` directory is detectable without the jj binary, so this
   decision does not itself require jj.
+
+**Multi-workspace backstop.** The revset above sees each workspace's *recorded*
+working-copy commit, but jj only snapshots the workspace a command is invoked
+from, and the repo stores no workspace filesystem paths (each workspace's
+`.jj/repo` points *at* the shared store, not the reverse). Destroy runs jj from
+the primary workspace, so it cannot reach into any *other* workspace to snapshot
+it, and un-snapshotted on-disk edits there are invisible — that workspace's
+recorded `@` may read as blank while real work sits in its working tree. Because
+this gate is irreversible, destroy is **strict**: if any writable colocated repo
+has a workspace other than the primary one, destroy refuses unless `--force` is
+given, naming the workspaces it cannot verify. The user resolves it by saving
+any wanted work and removing the extra workspaces (`jj workspace forget <name>`),
+or by forcing. (A non-primary workspace whose work *is* recorded — described or
+snapshotted — is already reported as concrete unmerged work by the revset above,
+which takes precedence; the workspace backstop covers only the un-snapshotted,
+undescribed case.)
 
 In every blocked case the user can use `--force` to override and accept the
 data loss.
@@ -722,13 +745,16 @@ repo's colocated copy on the host, relative to the trunk bookmark `main`:
 
 - **workspaces**: count of lines from `jj workspace list`.
 - **revisions beyond the initial state**: count of revisions in the revset
-  `mutable() ~ ::main ~ empty()` — mutable, non-empty commits that are not in
-  the ancestry of `main`. Excluding `::main` drops the trunk/initial state;
-  excluding `empty()` drops the per-workspace working-copy placeholder commits
-  so the count reflects committed agent work and does not grow with the number
-  of workspaces.
+  `mutable() ~ ::main ~ (empty() & description(exact:""))` — mutable commits
+  that are not in the ancestry of `main` and are not *blank* (empty tree **and**
+  no description). Excluding `::main` drops the trunk/initial state; excluding
+  only blank commits drops the fresh, undescribed per-workspace working-copy
+  placeholders while still counting a described change as progress (matching the
+  destroy/merge gates' shared "blank" rule). A described-but-empty `@` therefore
+  counts, so the figure is not strictly independent of workspace count.
 - **changed files**: count of file lines from `jj diff --summary -r
-  'mutable() ~ ::main ~ empty()'` (the combined diff of that work).
+  'mutable() ~ ::main ~ (empty() & description(exact:""))'` (the combined diff
+  of that work; blank and empty commits contribute nothing regardless).
 
 If a writable repo is not jj-colocated (no `.jj/` directory) or any `jj` query
 fails — including when `jj` is not installed — the metrics are reported as

@@ -21,6 +21,9 @@ pub enum JigError {
     #[error("Jig \"{name}\" has unmerged work:\n{detail}\nTo force destroy: jig destroy {name} --force")]
     UnmergedWork { name: String, detail: String },
 
+    #[error("Jig \"{name}\" has jj workspaces destroy cannot inspect for un-snapshotted edits:\n{detail}\njj exposes no path to reach a non-primary workspace from here, so any uncommitted changes in them cannot be seen and would be lost.\nSave any wanted work, then remove each with `jj workspace forget <name>` (run in the repo), or force destroy: jig destroy {name} --force")]
+    UnverifiableWorkspaces { name: String, detail: String },
+
     // --- VM errors ---
     #[error("VM {vm} is already attached to jig \"{jig}\".\nTo detach: jig detach {jig}\nTo use a different VM: jig attach <jig> <other-vm>")]
     VmAlreadyAttached { vm: String, jig: String },
@@ -125,6 +128,7 @@ impl JigError {
             JigError::JigNotFound { .. } => "JigNotFound",
             JigError::VmAttached { .. } => "VmAttached",
             JigError::UnmergedWork { .. } => "UnmergedWork",
+            JigError::UnverifiableWorkspaces { .. } => "UnverifiableWorkspaces",
             JigError::VmAlreadyAttached { .. } => "VmAlreadyAttached",
             JigError::JigAlreadyHasVm { .. } => "JigAlreadyHasVm",
             JigError::NoVmAttached { .. } => "NoVmAttached",

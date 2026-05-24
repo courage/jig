@@ -18,19 +18,23 @@
 //!   exactly one (`default`); each `jj workspace add` adds one.
 //!
 //! - **revisions**: the number of revisions the jig has added beyond trunk,
-//!   defined by the revset `mutable() ~ ::main ~ empty()`. The three terms:
-//!   `mutable()` selects commits jj considers mutable (excluding immutable/trunk
-//!   history); `~ ::main` excludes everything in the ancestry of the `main`
-//!   bookmark (the initial/trunk state); `~ empty()` excludes empty commits,
-//!   which drops the per-workspace working-copy (`@`) placeholder commits jj
-//!   keeps and that would otherwise make the count depend on how many
-//!   workspaces exist. This counts *committed work* an agent has authored on top
-//!   of trunk — exactly the progress signal the agent contract promises
-//!   (uncommitted working-copy changes are intentionally invisible). Counted as
-//!   the number of change ids printed one per line.
+//!   defined by the revset `mutable() ~ ::main ~ (empty() & description(exact:""))`.
+//!   The terms: `mutable()` selects commits jj considers mutable (excluding
+//!   immutable/trunk history); `~ ::main` excludes everything in the ancestry of
+//!   the `main` bookmark (the initial/trunk state); `~ (empty() &
+//!   description(exact:""))` excludes only *blank* commits — empty tree **and**
+//!   no description — which is the per-workspace working-copy (`@`) placeholder
+//!   jj keeps for a fresh, undescribed workspace. This counts work an agent has
+//!   authored on top of trunk — committed content, plus any deliberately empty
+//!   but *described* change (an agent that ran `jj describe` to declare intent).
+//!   Note the trade-off: a described-but-empty `@` now counts, so the figure is
+//!   no longer perfectly independent of workspace count — but it matches the
+//!   destroy/merge gates' shared rule ("blank == empty + no description") and a
+//!   described change is genuine declared progress. Blank `@`s still drop out.
+//!   Counted as the number of change ids printed one per line.
 //!
 //! - **changed_files / insertions / deletions**: the combined diff of that same
-//!   revset against its base, via `jj diff -r 'mutable() ~ ::main ~ empty()'`.
+//!   revset against its base, via `jj diff -r '<WORK_REVSET>'` (see above).
 //!   `changed_files` is the number of file lines from `jj diff --summary -r
 //!   <revset>` (one line per changed path); `insertions`/`deletions` are parsed
 //!   from the trailing summary line of `jj diff --stat -r <revset>` (`"N files
@@ -49,11 +53,11 @@
 use crate::exec;
 use std::path::Path;
 
-/// Revset selecting the committed work a jig has added beyond trunk: mutable,
-/// non-empty commits that are not part of the ancestry of the `main` bookmark
-/// (jig's default merge branch). See the module docs for the rationale behind
-/// each term.
-const WORK_REVSET: &str = "mutable() ~ ::main ~ empty()";
+/// Revset selecting the committed work a jig has added beyond trunk: mutable
+/// commits not in the ancestry of the `main` bookmark (jig's default merge
+/// branch), excluding only *blank* commits — empty tree **and** no description.
+/// See the module docs for the rationale behind each term.
+const WORK_REVSET: &str = "mutable() ~ ::main ~ (empty() & description(exact:\"\"))";
 
 /// Per-repo progress metrics. `None` on any field-bearing query is surfaced by
 /// returning `None` from [`compute`]; the individual fields are always present

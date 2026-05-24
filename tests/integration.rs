@@ -1775,6 +1775,42 @@ fn test_jj_merge_no_warning_for_mid_edit_working_copy() {
 }
 
 #[test]
+fn test_jj_merge_warns_about_empty_described_commit() {
+    // Regression for the merge warning's blank-exclusion: a committed,
+    // unbookmarked, *empty-but-described* commit (e.g. a milestone marker the
+    // agent described but left contentless) is unbookmarked work merge cannot
+    // move. The old `~ empty()` term dropped it and merge passed silently; the
+    // `~ (empty() & description(exact:""))` rule keeps it, so the advisory fires.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let iso_home = root.path().join(".jig-jj-home");
+    let source = create_jj_fixture_repo(fixtures.path());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-emptydesc", "--repo", &format!("{}:rw", source.display())])
+        .assert()
+        .success();
+    let jig_repo = root.path().join("data/jj-emptydesc/repos/writable/jj-fixture-repo");
+
+    // Describe `@` with NO file edits, then `jj new`: the described-but-empty
+    // commit becomes `@-` (a committed, unbookmarked, non-working-copy commit),
+    // and the fresh `@` on top is blank (empty + no description), excluded by
+    // both `working_copies()` and the blank rule.
+    jj(&jig_repo, &["describe", "-m", "empty milestone, no edits"]);
+    jj(&jig_repo, &["new"]);
+
+    let out = jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
+        .args(["--format", "json", "merge", "jj-emptydesc"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "merge failed: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let warning = v["warning"].as_str().expect("warning field present");
+    assert!(warning.contains("on no bookmark"), "got: {warning}");
+}
+
+#[test]
 fn test_jj_merge_targets_requested_branch_not_head() {
     // Regression: merge must advance the requested branch (`<remote>/<branch>`),
     // not whatever the jig copy's detached git HEAD points at. Here `main` stays
@@ -1968,6 +2004,111 @@ fn test_jj_destroy_blocked_when_export_fails() {
 }
 
 #[test]
+fn test_jj_destroy_blocked_by_unverifiable_workspace() {
+    // Strict backstop for the multi-workspace blind spot: a second jj workspace
+    // with on-disk edits but NO description has a blank *recorded* `@`, so the
+    // unmerged-commit check (run from the primary workspace) sees nothing — jj
+    // never snapshotted those edits and exposes no path to reach the workspace
+    // and do so. Destroy must refuse rather than silently discard whatever is in
+    // that workspace's working tree. `--force` overrides; `jj workspace forget`
+    // clears the block.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_jj_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-unverif", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/jj-unverif/repos/writable/jj-fixture-repo");
+
+    // Add a second workspace and leave on-disk edits in it that are never
+    // snapshotted (no jj command runs there after the edit) and never described.
+    // Its recorded `@` stays blank, so log_unmerged finds nothing.
+    let agent_ws = root.path().join("agent-ws");
+    jj(
+        &jig_repo,
+        &["workspace", "add", "--name", "agent", agent_ws.to_str().unwrap()],
+    );
+    std::fs::write(agent_ws.join("scratch.txt"), "un-snapshotted edits\n").unwrap();
+
+    // Sanity: from the primary workspace there is no recorded unmerged work —
+    // only the (blank) workspace placeholders exist beyond main.
+    let unmerged_view = jj_capture(
+        &jig_repo,
+        &[
+            "log",
+            "--no-graph",
+            "-r",
+            "::visible_heads() ~ ::main ~ (empty() & description(exact:\"\"))",
+            "-T",
+            "change_id.shortest(8) ++ \"\\n\"",
+        ],
+    );
+    assert!(
+        unmerged_view.trim().is_empty(),
+        "no recorded unmerged work expected, got:\n{unmerged_view}"
+    );
+
+    // Destroy without --force must be blocked by the workspace backstop.
+    let iso_home = root.path().join(".jig-jj-home");
+    jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
+        .args(["destroy", "jj-unverif"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot inspect"))
+        .stderr(predicate::str::contains("agent"))
+        .stderr(predicate::str::contains("jj workspace forget"))
+        .stderr(predicate::str::contains("--force"));
+    assert!(
+        root.path().join("data/jj-unverif").exists(),
+        "block must not delete anything"
+    );
+
+    // Forgetting the workspace clears the block: destroy then succeeds without
+    // --force (nothing recorded is unmerged, and no extra workspace remains).
+    jj(&jig_repo, &["workspace", "forget", "agent"]);
+    jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
+        .args(["destroy", "jj-unverif"])
+        .assert()
+        .success();
+    assert!(!root.path().join("data/jj-unverif").exists());
+}
+
+#[test]
+fn test_jj_destroy_force_overrides_unverifiable_workspace() {
+    // The `--force` escape hatch must bypass the workspace backstop too.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_jj_fixture_repo(fixtures.path());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-unverif-force", "--repo", &format!("{}:rw", source.display())])
+        .assert()
+        .success();
+    let jig_repo = root
+        .path()
+        .join("data/jj-unverif-force/repos/writable/jj-fixture-repo");
+    let agent_ws = root.path().join("agent-ws");
+    jj(
+        &jig_repo,
+        &["workspace", "add", "--name", "agent", agent_ws.to_str().unwrap()],
+    );
+
+    jig_cmd(root.path(), mount.path())
+        .args(["destroy", "jj-unverif-force", "--force"])
+        .assert()
+        .success();
+    assert!(!root.path().join("data/jj-unverif-force").exists());
+}
+
+#[test]
 fn test_jj_destroy_blocked_by_unbookmarked_commit() {
     // Regression: committed jj work that was never put on a bookmark has no git
     // ref, so the git-only unmerged-work check (git refs == exported bookmarks)
@@ -2031,6 +2172,88 @@ fn test_jj_destroy_blocked_by_unbookmarked_commit() {
         .assert()
         .success();
     assert!(!root.path().join("data/jj-unbookmarked").exists());
+}
+
+#[test]
+fn test_jj_destroy_blocked_by_described_change_in_other_workspace() {
+    // Regression: in a multi-workspace jig, destroy runs jj from the PRIMARY
+    // workspace, and jj only snapshots the workspace it is invoked from. A
+    // second workspace's `@` therefore reads as `empty()` from the primary view
+    // even when it holds real on-disk edits, because those edits were never
+    // snapshotted. The old gate revset (`~ empty()`) dropped it outright, so
+    // destroy silently discarded the agent's current change. `jj describe`
+    // records the description into the repo immediately, so guarding any
+    // *described* commit (`~ (empty() & description(exact:"")))`) recovers it.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_jj_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "jj-otherws", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/jj-otherws/repos/writable/jj-fixture-repo");
+
+    // Add a second jj workspace = the agent's "current workspace", separate from
+    // the primary workspace destroy will run jj from.
+    let agent_ws = root.path().join("agent-ws");
+    jj(
+        &jig_repo,
+        &["workspace", "add", "--name", "agent", agent_ws.to_str().unwrap()],
+    );
+
+    // In the agent workspace: describe the change (recorded in the repo now),
+    // THEN write file edits and do NOT run any further jj command there — so the
+    // edits stay un-snapshotted, exactly the state destroy sees from the primary
+    // workspace. The recorded change is empty-with-a-description.
+    jj(&agent_ws, &["describe", "-m", "agent current-workspace work"]);
+    std::fs::write(agent_ws.join("wip.txt"), "uncommitted agent edits\n").unwrap();
+
+    // Sanity: from the primary workspace the agent change reads as empty (its
+    // edits were never snapshotted), so a `~ empty()` gate would have dropped it.
+    let empty_view = jj_capture(
+        &jig_repo,
+        &[
+            "log",
+            "--no-graph",
+            "-r",
+            "description(substring:\"agent current-workspace work\")",
+            "-T",
+            "if(empty, \"EMPTY\", \"NONEMPTY\")",
+        ],
+    );
+    assert_eq!(
+        empty_view.trim(),
+        "EMPTY",
+        "agent change must read as empty from the primary workspace"
+    );
+
+    // Destroy without --force must be blocked: the described change is unmerged
+    // work even though it reads as empty from here.
+    let iso_home = root.path().join(".jig-jj-home");
+    jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
+        .args(["destroy", "jj-otherws"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unmerged work"))
+        .stderr(predicate::str::contains("agent current-workspace work"))
+        .stderr(predicate::str::contains("To force destroy"));
+    assert!(
+        root.path().join("data/jj-otherws").exists(),
+        "block must not delete anything"
+    );
+
+    // --force overrides and destroys the jig.
+    jig_cmd(root.path(), mount.path())
+        .args(["destroy", "jj-otherws", "--force"])
+        .assert()
+        .success();
+    assert!(!root.path().join("data/jj-otherws").exists());
 }
 
 #[test]

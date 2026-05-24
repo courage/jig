@@ -237,11 +237,25 @@ pub mod jj {
     /// directly closes that gap, so `destroy` cannot silently discard committed
     /// work just because the agent never advanced a bookmark.
     ///
-    /// Revset: non-empty commits reachable from any visible head that are not
-    /// in the ancestry of any `remote` bookmark
-    /// (`::visible_heads() ~ ::remote_bookmarks(remote=exact:"<remote>") ~ empty()`).
+    /// Revset: commits reachable from any visible head that are not in the
+    /// ancestry of any `remote` bookmark and are not *blank*
+    /// (`::visible_heads() ~ ::remote_bookmarks(remote=exact:"<remote>") ~ (empty() & description(exact:""))`).
     /// Returns one short line per commit (change-id prefix + first description
     /// line); empty means nothing unmerged.
+    ///
+    /// We drop only *blank* commits — empty tree **and** no description — which
+    /// is exactly the trivial fresh working copy jj stacks on top. A bare
+    /// `~ empty()` was too broad: it also dropped a *described* working-copy
+    /// commit. That bites in multi-workspace jigs, because destroy runs jj from
+    /// the primary workspace and jj only snapshots the workspace it is invoked
+    /// from — another workspace's on-disk edits are not snapshotted, so its `@`
+    /// reads as `empty()` from here even when it holds real work. Its
+    /// *description*, however, is recorded in the repo the moment `jj describe`
+    /// runs, so keeping any described commit recovers that work (and catches the
+    /// description-only case too). Residual gap: edits with no description in a
+    /// non-primary, un-snapshotted workspace remain invisible to any jj query
+    /// from elsewhere; closing that would require snapshotting each workspace,
+    /// whose on-disk path jj does not expose.
     ///
     /// Deliberately **config-independent**: it uses `::visible_heads()`, not
     /// `mutable()`. `mutable()` is `~immutable()`, driven by the host's
@@ -257,7 +271,8 @@ pub mod jj {
     /// "clean".
     pub fn log_unmerged(repo: &Path, remote: &str) -> Result<String, JigError> {
         let revset = format!(
-            "::visible_heads() ~ ::remote_bookmarks(remote=exact:{remote:?}) ~ empty()"
+            "::visible_heads() ~ ::remote_bookmarks(remote=exact:{remote:?}) \
+             ~ (empty() & description(exact:\"\"))"
         );
         log_revset(repo, &revset)
     }
@@ -271,10 +286,57 @@ pub mod jj {
     /// mid-edit state (a non-empty, unbookmarked working copy) does not trip the
     /// warning on every merge — only committed work left off all bookmarks does.
     /// (Destroy must NOT make this exclusion: a dirty `@` is real work to guard.)
+    ///
+    /// We drop only *blank* commits — empty tree **and** no description — rather
+    /// than every `empty()` commit, matching [`log_unmerged`]: a deliberately
+    /// empty but described commit (e.g. a milestone marker) is unbookmarked work
+    /// merge cannot move, so it is worth surfacing. `~ working_copies()` already
+    /// keeps the multi-workspace `@` blind spot out of scope here.
+    ///
     /// Errors are propagated; merge degrades a failure to "no warning" since the
     /// warning is advisory, not a safety gate.
     pub fn log_anonymous(repo: &Path) -> Result<String, JigError> {
-        log_revset(repo, "mutable() ~ ::bookmarks() ~ empty() ~ working_copies()")
+        log_revset(
+            repo,
+            "mutable() ~ ::bookmarks() ~ (empty() & description(exact:\"\")) ~ working_copies()",
+        )
+    }
+
+    /// Names of jj workspaces in `repo` *other than* the current one — i.e.
+    /// every workspace a jj command run here would NOT snapshot.
+    ///
+    /// jj only snapshots the workspace it is invoked from, and the repo stores
+    /// no workspace filesystem paths (the pointer runs the other way: each
+    /// workspace's `.jj/repo` references the shared store), so `jj workspace
+    /// root` yields only the current workspace's path. A destroy running from
+    /// the primary workspace therefore cannot reach into any other workspace to
+    /// snapshot it, and cannot see un-snapshotted on-disk edits there — its
+    /// recorded `@` may read as blank while real work sits in the working tree.
+    /// Destroy treats such workspaces as *unverifiable* and refuses without
+    /// `--force`. (A non-primary workspace whose work *is* recorded — described
+    /// or snapshotted — is already caught by [`log_unmerged`]; this is the
+    /// backstop for the un-snapshotted, undescribed case.)
+    ///
+    /// The template emits the workspace name (one per line) for every workspace
+    /// except the current one (`target.current_working_copy()`). Returns an
+    /// empty vec for a single-workspace repo, so ordinary jigs are unaffected.
+    pub fn other_workspaces(repo: &Path) -> Result<Vec<String>, JigError> {
+        let out = run(
+            &jj_bin(),
+            &[
+                "workspace",
+                "list",
+                "-T",
+                "if(target.current_working_copy(), \"\", name ++ \"\\n\")",
+            ],
+            Some(repo),
+        )?;
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect())
     }
 
     /// Run `jj log` over `revset`, rendering one commit per line as
