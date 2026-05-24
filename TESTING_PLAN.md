@@ -195,3 +195,115 @@ phases build on earlier commits:
 
 Phases 1–2 reduce code; phases 3–5 add tests where they matter. Each phase ends
 with a clean working copy (`jj describe` + `jj new`) and a green `nix build`.
+
+---
+
+# Follow-up phases (6–8)
+
+Phase 5 surfaced a design/implementation divergence and confirmed jj was being
+treated as mandatory. These phases close both, then document the final state.
+
+## Phase 6 — Implement `--verbose` jj progress summaries *(feature + tests)*
+
+**Why:** `DESIGN.md` ("jig status" and "jig list --verbose") promises per-repo
+progress derived from `jj log`/`jj diff` — number of workspaces, revisions beyond
+the initial state, and changed-file counts (status also: insertion/deletion stats).
+The implementations in `src/commands/status.rs` and `src/commands/list.rs` query no
+jj at all; they report metadata only. Implement the promised behaviour.
+
+**Changes**
+- Add a helper (e.g. in `commands/helpers` or a new `commands/progress.rs`) that,
+  given a writable repo path, returns a struct of progress metrics by shelling out
+  to `jj`. Define each metric **concretely and deterministically** so it is
+  testable; document the definition in code:
+  - **workspaces:** count via `jj workspace list`.
+  - **revisions beyond initial:** a precise, documented revset (e.g. mutable
+    commits ahead of the trunk bookmark) — pick one and assert exact counts in tests.
+  - **changed files / stats:** from `jj diff --stat` (or equivalent) against the
+    trunk; status reports insertions/deletions, list reports a count.
+- Wire into `status` (per writable repo) and `list --verbose` (per writable repo
+  per matching jig). Add the fields to BOTH the human and the JSON output; the JSON
+  schema additions are part of the contract.
+- `list --verbose` should query repos in parallel across jigs (DESIGN says so) —
+  acceptable to use a simple `std::thread::scope`; keep it correct first.
+- **Graceful degradation (forward-compat with Phase 7):** if the repo is not
+  colocated or a jj query fails, omit/zero the metrics with a clear marker rather
+  than erroring. Do not let a missing/failed jj break `status`/`list`.
+
+**Tests** (use the Phase 5 `create_jj_fixture_repo` + hermetic jj harness)
+- A jig with a colocated repo, a workspace, and N commits beyond trunk: assert
+  `status --format json` and `list --verbose --format json` report the exact
+  workspace count, revision count, and changed-file count. Structural JSON
+  assertions, not string matching.
+- A plain-git (non-colocated) repo: assert metrics degrade cleanly and the command
+  still succeeds.
+
+**Done when:** status/list --verbose report real jj-derived progress, the metrics
+are covered by exact-count tests, degradation is covered, `nix build` is green, and
+`DESIGN.md` matches the implementation.
+
+## Phase 7 — Make jj optional: jig works correctly with no jj installed *(robustness + tests)*
+
+**Why:** `jig create` runs `jj git init --colocate` and several commands shell out
+to `jj`. jig should degrade gracefully on a host without jj — plain-git repos must
+still create, merge (fast-forward), sync, destroy, status, and list correctly.
+README currently lists jj as a hard requirement; that should become optional.
+
+**Changes**
+- Audit every `jj` invocation site (`exec::jj::*` and callers in `create`,
+  `destroy`, `merge`, and the Phase 6 progress helper). Ensure a missing `jj`
+  binary (spawn fails with `NotFound`) is handled the same graceful way as "repo is
+  not colocated": skip the jj step, log at info/debug, never surface a hard error
+  for plain-git workflows. `create` must succeed and leave a usable plain-git repo.
+- Introduce a small, honest test seam to simulate absence deterministically under
+  `nix build` (PATH filtering is unreliable here because jj and git share a profile
+  bin dir). Preferred: resolve the jj program name through one place that honours an
+  env override, e.g. `JIG_JJ_BIN` (default `"jj"`); tests set
+  `JIG_JJ_BIN=/nonexistent/jj` to force a real spawn `NotFound`. Document it.
+- Update README "System requirements" and any DESIGN wording: jj is **optional**
+  (recommended for jj workspaces and `--verbose` progress); git is required.
+
+**Tests**
+- With `JIG_JJ_BIN` pointing at a nonexistent binary: `create` (writable repo),
+  `status`, `list --verbose`, `sync`, fast-forward `merge`, and `destroy` all
+  succeed on plain-git repos, with no jj-related error. Assert `--verbose` metrics
+  degrade (Phase 6 path) rather than erroring.
+- Sanity: the same operations still work WITH jj (existing Phase 5 tests).
+
+**Done when:** every command behaves correctly with jj absent, the no-jj path is
+covered by tests that run under `nix build`, docs mark jj optional, `nix build` green.
+
+## Phase 8 — `TESTING.md`: normative developer documentation *(docs)*
+
+**Why:** the `artifacts/` review was a point-in-time critique. Developers need
+normative, current guidance instead.
+
+**Changes**
+- Write `TESTING.md` at the repo root covering the SAME material as the review but
+  as **normative developer documentation of the final, post-Phase-7 state** — not a
+  review, not opinion, no persona. Include:
+  - how to run the suite (`nix develop --command cargo test`, `--lib`, the property
+    and integration binaries) and the mandatory `nix build` gate;
+  - the test architecture: the layers (pure unit, property/proptest, filesystem
+    module tests, the adversarial model-based lifecycle test, CLI e2e via
+    `assert_cmd`, the fake-VMM harness, the `JIG_FAULT_INJECT` crash harness, the
+    jj-colocated fixture, the `JIG_JJ_BIN` no-jj seam);
+  - the hermeticity rules (no $HOME/network/systemd; ConfigEnv injection; `-c` git
+    identity; isolated jj HOME/XDG) and why;
+  - what each area verifies and what is intentionally **not** tested and why
+    (e.g. power-loss durability, real btrfs reflink, real systemd/virtiofs);
+  - how to add a new test in the right layer; conventions for property vs example
+    tests; the "seed adversarial inputs alongside random generation" rule.
+- Keep it accurate to the code after Phases 1–7 (single global lock, FF-only merge,
+  fault hook, adversarial proptest model, optional jj). Reference `TESTING_PLAN.md`
+  for history.
+
+**Done when:** `TESTING.md` exists, is accurate to the shipped code, and `nix build`
+is green (doc-only, but run it to be safe). The `artifacts/` site is left as-is (a
+historical review); `TESTING.md` is the living document.
+
+## Updated execution order
+
+6 → 7 → 8, sequentially, after phases 1–5. Phase 6 implements the feature
+defensively; Phase 7 audits the whole jj surface and proves the no-jj path
+(including Phase 6's new queries); Phase 8 documents the final state.
