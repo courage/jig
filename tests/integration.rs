@@ -858,6 +858,68 @@ fn test_merge_dry_run_diverged_reports_divergence() {
 }
 
 #[test]
+fn test_merge_already_merged_reports_up_to_date() {
+    // A jig whose work the source already contains must report "already up to
+    // date" — not "Fast-forwarded" (the old real-merge no-op) and not "diverged"
+    // (the old behavior once the source moved on past the jig). Real and dry-run
+    // must agree, and neither moves the source ref.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+    let repo_spec = format!("{}:rw", source.display());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "remerge", "--repo", &repo_spec])
+        .assert()
+        .success();
+    let jig_repo = root.path().join("data/remerge/repos/writable/fixture-repo");
+
+    // Merge the jig's work once: a real fast-forward.
+    add_commit(&jig_repo, "work.txt", "agent work\n", "agent work");
+    jig_cmd(root.path(), mount.path())
+        .args(["merge", "remerge"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Fast-forwarded"));
+    let after_first = branch_oid(&source, "main");
+
+    // Re-merge with no new work: real merge is a no-op and SAYS so (not
+    // "Fast-forwarded"), matching the dry run.
+    jig_cmd(root.path(), mount.path())
+        .args(["merge", "remerge"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Already up to date"))
+        .stdout(predicate::str::contains("No new commits"));
+    jig_cmd(root.path(), mount.path())
+        .args(["merge", "remerge", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Already up to date"));
+    assert_eq!(
+        branch_oid(&source, "main"),
+        after_first,
+        "an up-to-date merge must not move the source ref"
+    );
+
+    // The source moves on independently (as if a second jig merged). Re-merging
+    // the first jig must STILL report "up to date", not divergence.
+    add_commit(&source, "other.txt", "other work\n", "downstream work");
+    let after_other = branch_oid(&source, "main");
+    jig_cmd(root.path(), mount.path())
+        .args(["merge", "remerge"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Already up to date"));
+    assert_eq!(
+        branch_oid(&source, "main"),
+        after_other,
+        "merge must not move the source when its work is already contained"
+    );
+}
+
+#[test]
 fn test_merge_nonexistent_jig() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();

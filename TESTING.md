@@ -253,9 +253,13 @@ fake VMM; a test that resolves config injects a `ConfigEnv`.
 - **Locking contention**: a held global lock makes a mutating command fail fast with
   `LockContention` (exit code 2) and change no state (`src/lock.rs`). The model is a
   single global lock — there is no lock hierarchy.
-- **Merge**: fast-forward advances the source ref; diverged history is rejected
-  non-zero with a hint naming both repo paths and leaving the source unchanged;
-  `--dry-run` previews both cases and modifies nothing (merge is fast-forward-only).
+- **Merge**: fast-forward advances the source ref; a jig whose work the source
+  already contains (re-merge, or the source moved on past it) reports "already up
+  to date" rather than divergence and moves nothing, with real and dry-run output
+  agreeing (`test_merge_already_merged_reports_up_to_date`); genuine divergence
+  (a distinct commit on each side) is rejected non-zero with a hint naming both
+  repo paths and leaving the source unchanged; `--dry-run` previews every case
+  and modifies nothing (merge is fast-forward-only).
   Committed work on no bookmark yields an advisory `warning` (merge stays a no-op
   and still succeeds), which clears once the work is bookmarked
   (`test_jj_merge_warns_about_unbookmarked_work`). An ordinary mid-edit working

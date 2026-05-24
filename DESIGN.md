@@ -554,15 +554,25 @@ one workspace, it is used automatically. When multiple repos or workspaces
 exist, the flags are required and the command errors with a list of available
 options if they are omitted.
 
-Merge is **fast-forward-only**. If the jig copy's `<target-branch>` (default:
-`main`) is a strict descendant of the source repo's `<target-branch>`, the
-source branch ref is advanced to the fetched head. If the histories have
-diverged — the source branch is not an ancestor of the fetched head — merge
-does **not** rebase or create a merge commit. It refuses, modifies nothing, and
-**exits non-zero**, printing a hint that names both repo paths (for a manual
-merge) and suggests running `jig sync <jig> [--repo <repo>]` to pull the
-source's commits into the jig, rebasing inside the VM, then retrying
-`jig merge`.
+Merge is **fast-forward-only**, and classifies the relationship between the
+source repo's `<target-branch>` (default: `main`) and the jig copy's fetched
+`<target-branch>` into three outcomes:
+
+- **Already up to date** — the fetched head is an ancestor of (or equal to) the
+  source branch, so the source already contains the jig's work. Nothing is
+  merged and no ref moves. This covers re-merging a jig and merging after the
+  source has advanced past the jig; both report "already up to date" rather than
+  being misread as divergence. The message is identical for a real merge and a
+  dry run.
+- **Fast-forward** — the source branch is a strict ancestor of the fetched head,
+  so there are new commits. A real merge advances the source branch ref to the
+  fetched head; a dry run reports what *would* be merged.
+- **Diverged** — neither tip is an ancestor of the other. Merge does **not**
+  rebase or create a merge commit. A real merge refuses, modifies nothing, and
+  **exits non-zero**, printing a hint that names both repo paths (for a manual
+  merge) and suggests running `jig sync <jig> [--repo <repo>]` to pull the
+  source's commits into the jig, rebasing inside the VM, then retrying
+  `jig merge`; a dry run reports the divergence and exits 0.
 
 **Design principle**: the source relationship lives only in jig metadata
 (`meta/<jig-name>.toml`), never in the jig copy's git config. The merge
@@ -605,25 +615,28 @@ Steps:
    unique name (e.g., `jig-merge-<jig-name>-<pid>`, pointing at
    `<jig-root>/data/<jig-name>/repos/writable/<repo-name>/`).
 4. Fetch the workspace's revisions from the jig copy into the source repo.
-5. If the source `<target-branch>` is an ancestor of the fetched head,
-   fast-forward the source branch ref to the fetched head. Otherwise (diverged
-   history), refuse: print the hint and exit non-zero (see above).
+5. Resolve the fetched head as `<remote>/<target-branch>` and classify (see the
+   three outcomes above): if the fetched head is an ancestor of the source
+   branch, report "already up to date" and move nothing; if the source branch is
+   a strict ancestor of the fetched head, fast-forward the source branch ref;
+   otherwise (genuine divergence) refuse, print the hint, and exit non-zero.
 6. Remove the temporary remote from the source repo.
 
-The diverged case modifies no refs; the only successful, ref-changing outcome
-is a fast-forward.
+Only the fast-forward outcome changes a ref; "already up to date" and the
+diverged case modify nothing.
 
 **Dry run**: With `--dry-run`, the command performs steps 1-4 (fetch into the
-source repo) and then reports the outcome without modifying any refs: either
-"would fast-forward `<target-branch>`" with the list of commits, or "Diverged —
-would not merge" when the histories have diverged. The temporary remote is
-removed. Dry run always exits 0, since it is only a preview.
+source repo) and then reports the same classified outcome without modifying any
+refs: "already up to date", "would fast-forward `<target-branch>`" with the list
+of commits, or "Diverged — would not merge". The temporary remote is removed.
+Dry run always exits 0, since it is only a preview.
 
 **Freshness**: The command operates on whatever state `<target-branch>` is in
-at the time of merge. Because merge is fast-forward-only, if the source's
-`<target-branch>` has advanced since the jig was created the histories will
-have diverged and the merge is refused. The remedy is to run `jig sync` to
-pull the upstream commits into the jig copy, have the agent rebase the
+at the time of merge. If the source's `<target-branch>` has advanced since the
+jig was created but still contains the jig's work (e.g. another jig merged
+first), the merge reports "already up to date". Only if *both* sides have
+unique commits is the merge refused for divergence. The remedy is to run `jig
+sync` to pull the upstream commits into the jig copy, have the agent rebase the
 workspace onto the updated branch inside the VM, then retry `jig merge`, which
 can then fast-forward.
 
