@@ -891,7 +891,6 @@ fn fork_independence() {
     let child_meta = commands::helpers::read_meta(&harness.config.root, "child").unwrap();
     assert_eq!(child_meta.jig.name, "child");
     assert_eq!(child_meta.jig.description.as_deref(), Some("the child"));
-    assert_eq!(child_meta.jig.state, crate::types::JigState::Active);
 
     // Directory structure is intact
     let paths = JigPaths::new(&harness.config.root, "child");
@@ -915,7 +914,6 @@ fn doctor_detects_all_corruption_types() {
         jig: crate::types::JigInfo {
             name: "orphan-meta".to_string(),
             description: None,
-            state: crate::types::JigState::Active,
             created: chrono::Utc::now(),
             last_active: None,
             last_merged: None,

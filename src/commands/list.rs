@@ -4,7 +4,7 @@ use crate::commands::progress::{self, RepoProgress};
 use crate::commands::CommandOutput;
 use crate::config::Config;
 use crate::error::JigError;
-use crate::types::{JigPaths, JigState};
+use crate::types::JigPaths;
 
 struct ListOutput {
     jigs: Vec<JigEntry>,
@@ -14,7 +14,6 @@ struct ListOutput {
 struct JigEntry {
     name: String,
     description: Option<String>,
-    state: JigState,
     vm: Option<String>,
     repos: Vec<String>,
     created: String,
@@ -46,13 +45,12 @@ impl CommandOutput for ListOutput {
             .max()
             .unwrap_or(4)
             .max(4);
-        let max_state = 6; // "active" is longest
 
         if self.verbose {
             println!(
-                "{:<width_name$}  {:<width_state$}  {:<8}  {:<18}  {:<20}  DESCRIPTION",
-                "NAME", "STATE", "VM", "CREATED", "REPOS",
-                width_name = max_name, width_state = max_state,
+                "{:<width_name$}  {:<8}  {:<18}  {:<20}  DESCRIPTION",
+                "NAME", "VM", "CREATED", "REPOS",
+                width_name = max_name,
             );
 
             for b in &self.jigs {
@@ -60,15 +58,13 @@ impl CommandOutput for ListOutput {
                 let desc = b.description.as_deref().unwrap_or("");
                 let repos = b.repos.join(", ");
                 println!(
-                    "{:<width_name$}  {:<width_state$}  {:<8}  {:<18}  {:<20}  {}",
+                    "{:<width_name$}  {:<8}  {:<18}  {:<20}  {}",
                     b.name,
-                    b.state.to_string(),
                     vm,
                     b.created,
                     repos,
                     desc,
                     width_name = max_name,
-                    width_state = max_state,
                 );
                 // Per-writable-repo jj progress, one indented line per repo.
                 for rp in &b.repo_progress {
@@ -83,22 +79,20 @@ impl CommandOutput for ListOutput {
             }
         } else {
             println!(
-                "{:<width_name$}  {:<width_state$}  {:<8}  DESCRIPTION",
-                "NAME", "STATE", "VM",
-                width_name = max_name, width_state = max_state,
+                "{:<width_name$}  {:<8}  DESCRIPTION",
+                "NAME", "VM",
+                width_name = max_name,
             );
 
             for b in &self.jigs {
                 let vm = b.vm.as_deref().unwrap_or("-");
                 let desc = b.description.as_deref().unwrap_or("");
                 println!(
-                    "{:<width_name$}  {:<width_state$}  {:<8}  {}",
+                    "{:<width_name$}  {:<8}  {}",
                     b.name,
-                    b.state.to_string(),
                     vm,
                     desc,
                     width_name = max_name,
-                    width_state = max_state,
                 );
             }
         }
@@ -109,7 +103,6 @@ impl CommandOutput for ListOutput {
             "jigs": self.jigs.iter().map(|b| serde_json::json!({
                 "name": b.name,
                 "description": b.description,
-                "state": b.state.to_string(),
                 "vm": b.vm,
                 "repos": b.repos,
                 "created": b.created,
@@ -134,22 +127,9 @@ impl CommandOutput for ListOutput {
 pub fn run(
     config: &Config,
     filter: Option<&str>,
-    state_filter: Option<&str>,
     verbose: bool,
     format: &OutputFormat,
 ) -> Result<(), JigError> {
-    // Parse state filter
-    let state: Option<JigState> = match state_filter {
-        Some("active") => Some(JigState::Active),
-        Some(other) => {
-            return Err(JigError::Command {
-                context: "parsing --state filter".to_string(),
-                detail: format!("Unknown state \"{other}\". Valid values: active"),
-            });
-        }
-        None => None,
-    };
-
     // Read all jig metadata
     let names = helpers::list_jig_names(&config.root)?;
     let vm_map = helpers::scan_vm_attachments(config)?;
@@ -166,13 +146,6 @@ pub fn run(
                 continue;
             }
         };
-
-        // Apply state filter
-        if let Some(ref s) = state {
-            if meta.jig.state != *s {
-                continue;
-            }
-        }
 
         // Apply substring filter
         if let Some(f) = filter {
@@ -202,7 +175,6 @@ pub fn run(
         jigs.push(JigEntry {
             name: meta.jig.name.clone(),
             description: meta.jig.description.clone(),
-            state: meta.jig.state,
             vm: vm_map.get(&meta.jig.name).cloned(),
             repos: meta.repos.iter().map(|r| r.name.clone()).collect(),
             created: meta.jig.created.format("%Y-%m-%d %H:%M").to_string(),

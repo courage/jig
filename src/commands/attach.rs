@@ -166,7 +166,7 @@ mod tests {
     use crate::cli::OutputFormat;
     use crate::commands::helpers;
     use crate::exec::test_support::TestVmManager;
-    use crate::types::{JigInfo, JigMeta, JigPaths, JigState, RepoSpec, CURRENT_SCHEMA};
+    use crate::types::{JigInfo, JigMeta, JigPaths, RepoSpec, CURRENT_SCHEMA};
     use tempfile::TempDir;
 
     /// Set up a jig on disk that attach can operate on.
@@ -178,7 +178,6 @@ mod tests {
             jig: JigInfo {
                 name: name.to_string(),
                 description: None,
-                state: JigState::Active,
                 created: chrono::Utc::now(),
                 last_active: Some(chrono::Utc::now()),
                 last_merged: None,

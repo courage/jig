@@ -3,7 +3,15 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Current schema version. Reject files with schema > CURRENT_SCHEMA.
-pub const CURRENT_SCHEMA: u32 = 1;
+///
+/// Bumped to 2 when the always-`"active"` `state` field was dropped from
+/// [`JigInfo`]. A schema-1 file (which still carries `state`) reads fine here
+/// because unknown fields are ignored, but a pre-2 binary cannot read a
+/// schema-2 file (its `state` field was required), so the bump lets older
+/// tools reject our metadata cleanly via `UnsupportedSchema` instead of
+/// failing with a cryptic "missing field `state`" parse error. `write_meta`
+/// stamps this value on every write, so touching an old jig upgrades it.
+pub const CURRENT_SCHEMA: u32 = 2;
 
 /// On-disk metadata schema. One file per jig at meta/<name>.toml.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -18,26 +26,11 @@ pub struct JigInfo {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    pub state: JigState,
     pub created: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_active: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_merged: Option<DateTime<Utc>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum JigState {
-    Active,
-}
-
-impl std::fmt::Display for JigState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            JigState::Active => write!(f, "active"),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -281,7 +274,6 @@ mod tests {
             jig: JigInfo {
                 name: "test-jig".to_string(),
                 description: Some("A test jig".to_string()),
-                state: JigState::Active,
                 created: Utc::now(),
                 last_active: Some(Utc::now()),
                 last_merged: None,
@@ -297,7 +289,6 @@ mod tests {
         let deserialized: JigMeta = toml::from_str(&serialized).unwrap();
         assert_eq!(deserialized.schema, meta.schema);
         assert_eq!(deserialized.jig.name, meta.jig.name);
-        assert_eq!(deserialized.jig.state, meta.jig.state);
         assert_eq!(deserialized.repos.len(), 1);
         assert_eq!(deserialized.repos[0].name, "my-repo");
     }

@@ -96,12 +96,10 @@ fn main() {
         }
         Command::List {
             filter,
-            state,
             verbose,
         } => commands::list::run(
             &config,
             filter.as_deref(),
-            state.as_deref(),
             verbose,
             &cli.format,
         ),

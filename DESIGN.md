@@ -86,13 +86,12 @@ the typing cost.
 ### meta/\<jig-name\>.toml
 
 ```toml
-schema = 1                 # metadata schema version
+schema = 2                 # metadata schema version
 [jig]
 name = "my-feature"
 description = "fix auth token refresh bug in session middleware"
-state = "active"
 created = "2026-05-16T..."
-last_active = "2026-05-16T..."   # last time state became active
+last_active = "2026-05-16T..."   # last time the jig was (re)activated
 last_merged = "2026-05-17T..."   # last successful jig merge (optional)
 
 [[repos]]
@@ -107,19 +106,28 @@ writable = false
 ```
 
 The top-level `schema` field is a version number for the metadata format.
-The current schema version is `1`. When the tool reads a TOML file with a
+The current schema version is `2`. When the tool reads a TOML file with a
 schema version higher than it supports, it errors rather than silently
 misinterpreting fields. When adding new fields in future versions, the tool
 treats missing fields as having their default values, so older metadata files
-remain readable without migration.
+remain readable without migration. The tool stamps the current schema on
+every write, so a jig stored under an older schema is upgraded the first time
+its metadata is rewritten (e.g. by `merge` or `fork`).
 
 All fields are required except `description`, `last_active`, and
 `last_merged` (all optional). `description` is a short one-line
 human-readable summary of the jig's purpose, used by `jig list`.
-`last_active` is updated whenever the jig transitions to active state
-(including on creation). `last_merged` is updated on each successful `jig
-merge`. These timestamps enable queries like "jigs inactive for more than
-a week" for cleanup decisions.
+`last_active` is set on creation and refreshed when a jig is forked or has a
+VM attached. `last_merged` is updated on each successful `jig merge`. These
+timestamps enable queries like "jigs inactive for more than a week" for
+cleanup decisions.
+
+Schema 1 also carried a `state = "active"` field. A jig only ever had the
+single `active` state, so the field carried no information and was removed in
+schema 2; it is ignored when reading a schema-1 file. Because schema 1 made
+`state` required, a pre-schema-2 binary cannot read schema-2 metadata — hence
+the version bump, which makes such a binary reject it cleanly rather than fail
+on the missing field.
 
 `source` may be either a local absolute path or a URL. When a URL is
 provided, the tool clones the repo on jig creation and caches the bare
@@ -138,8 +146,8 @@ stored alongside it as `prompt-followup-<n>.md`.
 
 ## Jig lifecycle
 
-A jig is created in the `active` state and remains active until destroyed.
-Destroying a jig that has a VM attached is an error — detach the VM first.
+A jig exists from creation until it is destroyed; there are no intermediate
+lifecycle states. Destroying a jig that has a VM attached is an error — detach the VM first.
 (Attachment is determined by checking symlinks, not metadata.)
 
 ## VM attachment
@@ -309,7 +317,7 @@ Steps performed by `jig create`:
    git config. This prevents leaking host filesystem information into the VM
    and avoids dangling remote references that don't resolve inside the guest.
 5. Copy the prompt file into the jig as `data/<name>/prompt.md`.
-6. Write `meta/<name>.toml` with state set to `active`.
+6. Write `meta/<name>.toml`.
 
 Creation is atomic: if any step fails, the partially-created data directory is
 deleted and the error is reported. The repo cache is not affected by rollback
@@ -333,7 +341,7 @@ Steps:
    repo state, workspaces, artifacts, and prompts.
 3. Copy `meta/<existing-name>.toml` to `meta/<new-name>.toml`. Update the
    `name` field to `<new-name>`, set `description` if `--description` was
-   provided (otherwise inherit from source), and set `state = "active"`.
+   provided (otherwise inherit from source), and refresh `last_active`.
 4. Source repo references in metadata are preserved — the fork tracks the same
    upstream repos as the original.
 
@@ -697,10 +705,10 @@ ordinary directories on the host filesystem), and the jig tool provides
 commands that summarize this state across many jigs.
 
 ```
-jig list [<filter>] [--state <state>] [--verbose]
+jig list [<filter>] [--verbose]
 ```
 
-Shows all jigs with their state, attached VM (if any), and description.
+Shows all jigs with their attached VM (if any) and description.
 VM attachment is determined by scanning symlinks in `/var/lib/jig-mounts/`
 and matching targets to jig data directories.
 An optional positional `<filter>` argument does substring matching across
@@ -737,7 +745,6 @@ jig status <jig-name>
 ```
 
 Shows detailed status for a single jig:
-- Lifecycle state
 - Attached VM (if any)
 - Paths to each writable repo on the host (so the user can run `jj` directly)
 - For each writable repo: number of workspaces, revision count beyond the

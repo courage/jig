@@ -168,7 +168,7 @@ proptest! {
         repo_sources in prop::collection::vec("[a-zA-Z0-9/._:-]{1,40}", 0..5),
         repo_writable in prop::collection::vec(any::<bool>(), 0..5),
     ) {
-        use jig::types::{JigInfo, JigMeta, JigState, RepoSpec, CURRENT_SCHEMA};
+        use jig::types::{JigInfo, JigMeta, RepoSpec, CURRENT_SCHEMA};
         use chrono::Utc;
 
         let repos: Vec<RepoSpec> = (0..num_repos)
@@ -186,7 +186,6 @@ proptest! {
             jig: JigInfo {
                 name: name.clone(),
                 description: if has_desc { Some(desc.clone()) } else { None },
-                state: JigState::Active,
                 created: Utc::now(),
                 last_active: None,
                 last_merged: None,
@@ -199,7 +198,6 @@ proptest! {
 
         prop_assert_eq!(deserialized.schema, meta.schema);
         prop_assert_eq!(&deserialized.jig.name, &name);
-        prop_assert_eq!(deserialized.jig.state, JigState::Active);
         prop_assert_eq!(deserialized.repos.len(), repos.len());
         for (orig, deser) in repos.iter().zip(deserialized.repos.iter()) {
             prop_assert_eq!(&orig.name, &deser.name);

@@ -133,18 +133,6 @@ fn test_completions() {
 }
 
 #[test]
-fn test_list_state_filter_invalid() {
-    let root = TempDir::new().unwrap();
-    let mount = TempDir::new().unwrap();
-
-    jig_cmd(root.path(), mount.path())
-        .args(["list", "--state", "bogus"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Unknown state"));
-}
-
-#[test]
 fn test_create_no_repos() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
@@ -251,8 +239,7 @@ fn test_create_and_list() {
         .arg("list")
         .assert()
         .success()
-        .stdout(predicate::str::contains("my-jig"))
-        .stdout(predicate::str::contains("active"));
+        .stdout(predicate::str::contains("my-jig"));
 }
 
 #[test]
@@ -283,7 +270,6 @@ fn test_create_and_status() {
         .success()
         .stdout(predicate::str::contains("Jig: status-jig"))
         .stdout(predicate::str::contains("A test jig"))
-        .stdout(predicate::str::contains("active"))
         .stdout(predicate::str::contains("fixture-repo"));
 }
 
@@ -312,7 +298,6 @@ fn test_create_list_json() {
     let jigs = json["jigs"].as_array().unwrap();
     assert_eq!(jigs.len(), 1);
     assert_eq!(jigs[0]["name"], "json-jig");
-    assert_eq!(jigs[0]["state"], "active");
 }
 
 #[test]

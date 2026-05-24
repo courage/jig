@@ -89,6 +89,13 @@ pub mod helpers {
     }
 
     /// Write metadata to disk.
+    ///
+    /// The written file is always stamped at [`CURRENT_SCHEMA`] regardless of
+    /// the schema the caller read it at. This "upgrade on write" keeps the
+    /// invariant that any metadata this binary produces is current, so a jig
+    /// created under an older schema is migrated forward the first time it is
+    /// touched (e.g. by `merge` or `fork`) rather than being rewritten in a
+    /// stale format that older tools could still misread.
     pub fn write_meta(root: &Path, name: &str, meta: &JigMeta) -> Result<(), JigError> {
         let paths = JigPaths::new(root, name);
         let meta_dir = paths.meta_file.parent().unwrap();
@@ -96,7 +103,9 @@ pub mod helpers {
             context: format!("creating meta directory {}", meta_dir.display()),
             source: e,
         })?;
-        let content = toml::to_string(meta).map_err(|e| JigError::TomlSerialize {
+        let mut meta = meta.clone();
+        meta.schema = CURRENT_SCHEMA;
+        let content = toml::to_string(&meta).map_err(|e| JigError::TomlSerialize {
             context: format!("serializing metadata for jig \"{}\"", name),
             source: e,
         })?;
@@ -295,7 +304,7 @@ pub mod helpers {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::types::{JigInfo, JigMeta, JigState, RepoSpec, CURRENT_SCHEMA};
+        use crate::types::{JigInfo, JigMeta, RepoSpec, CURRENT_SCHEMA};
         use chrono::Utc;
         use tempfile::TempDir;
 
@@ -305,7 +314,6 @@ pub mod helpers {
                 jig: JigInfo {
                     name: name.to_string(),
                     description: None,
-                    state: JigState::Active,
                     created: Utc::now(),
                     last_active: Some(Utc::now()),
                     last_merged: None,
@@ -333,10 +341,26 @@ pub mod helpers {
             let loaded = read_meta(root, "roundtrip").unwrap();
 
             assert_eq!(loaded.jig.name, "roundtrip");
-            assert_eq!(loaded.jig.state, JigState::Active);
             assert_eq!(loaded.repos.len(), 1);
             assert_eq!(loaded.repos[0].name, "my-repo");
             assert!(loaded.repos[0].writable);
+        }
+
+        #[test]
+        fn test_write_meta_upgrades_schema() {
+            // A jig read at an older schema must be stamped forward to
+            // CURRENT_SCHEMA when rewritten (e.g. by merge/fork), so older
+            // tools reject it cleanly rather than misreading a stale format.
+            let dir = TempDir::new().unwrap();
+            let root = dir.path();
+            std::fs::create_dir_all(root.join("meta")).unwrap();
+
+            let mut meta = make_meta("legacy", vec![]);
+            meta.schema = 1;
+            write_meta(root, "legacy", &meta).unwrap();
+
+            let loaded = read_meta(root, "legacy").unwrap();
+            assert_eq!(loaded.schema, CURRENT_SCHEMA);
         }
 
         #[test]

@@ -52,7 +52,7 @@ jig detach my-feature
 | `jig create <name>` | Create a new jig |
 | `jig fork <src> <dst>` | Duplicate a jig (reflink on btrfs) |
 | `jig destroy <name>` | Permanently delete a jig |
-| `jig list [filter]` | List jigs, optionally filtered by name or state |
+| `jig list [filter]` | List jigs, optionally filtered by name |
 | `jig status <name>` | Show detailed status for a jig |
 | `jig attach <jig> <vm>` | Attach a VM to a jig |
 | `jig detach <jig>` | Detach a VM from a jig |

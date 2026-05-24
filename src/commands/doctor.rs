@@ -325,7 +325,7 @@ mod tests {
     use super::*;
     use crate::cli::OutputFormat;
     use crate::commands::helpers;
-    use crate::types::{JigInfo, JigMeta, JigPaths, JigState, RepoSpec, CURRENT_SCHEMA};
+    use crate::types::{JigInfo, JigMeta, JigPaths, RepoSpec, CURRENT_SCHEMA};
     use chrono::Utc;
     use tempfile::TempDir;
 
@@ -337,7 +337,6 @@ mod tests {
             jig: JigInfo {
                 name: name.to_string(),
                 description: None,
-                state: JigState::Active,
                 created: Utc::now(),
                 last_active: Some(Utc::now()),
                 last_merged: None,
@@ -406,7 +405,6 @@ mod tests {
             jig: JigInfo {
                 name: "ghost".to_string(),
                 description: None,
-                state: JigState::Active,
                 created: Utc::now(),
                 last_active: None,
                 last_merged: None,

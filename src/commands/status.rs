@@ -10,7 +10,6 @@ use crate::types::JigPaths;
 struct StatusOutput {
     name: String,
     description: Option<String>,
-    state: String,
     created: String,
     last_active: Option<String>,
     last_merged: Option<String>,
@@ -38,7 +37,6 @@ impl CommandOutput for StatusOutput {
         if let Some(ref desc) = self.description {
             println!("  Description: {desc}");
         }
-        println!("  State: {}", self.state);
         println!("  Created: {}", self.created);
         if let Some(ref la) = self.last_active {
             println!("  Last active: {la}");
@@ -93,7 +91,6 @@ impl CommandOutput for StatusOutput {
         serde_json::json!({
             "name": self.name,
             "description": self.description,
-            "state": self.state,
             "created": self.created,
             "last_active": self.last_active,
             "last_merged": self.last_merged,
@@ -170,7 +167,6 @@ pub fn run(config: &Config, name: &str, format: &OutputFormat) -> Result<(), Jig
     let output = StatusOutput {
         name: meta.jig.name.clone(),
         description: meta.jig.description.clone(),
-        state: meta.jig.state.to_string(),
         created: meta.jig.created.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
         last_active: meta
             .jig

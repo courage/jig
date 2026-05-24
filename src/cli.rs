@@ -61,8 +61,6 @@ pub enum Command {
     List {
         /// Substring filter across names and descriptions
         filter: Option<String>,
-        #[arg(long)]
-        state: Option<String>,
         #[arg(long, short)]
         verbose: bool,
     },

@@ -5,7 +5,7 @@ use crate::config::Config;
 use crate::error::JigError;
 use crate::fs::RollbackGuard;
 use crate::types::{
-    parse_repo_flag, derive_repo_name, JigInfo, JigMeta, JigPaths, JigState, RepoSpec,
+    parse_repo_flag, derive_repo_name, JigInfo, JigMeta, JigPaths, RepoSpec,
     CURRENT_SCHEMA,
 };
 use chrono::Utc;
@@ -217,7 +217,6 @@ fn create_locked(
         jig: JigInfo {
             name: name.to_string(),
             description: description.map(String::from),
-            state: JigState::Active,
             created: now,
             last_active: Some(now),
             last_merged: None,

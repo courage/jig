@@ -4,7 +4,7 @@ use crate::commands::CommandOutput;
 use crate::config::Config;
 use crate::error::JigError;
 use crate::fs::RollbackGuard;
-use crate::types::{JigPaths, JigState};
+use crate::types::JigPaths;
 use chrono::Utc;
 use std::path::PathBuf;
 
@@ -73,7 +73,6 @@ fn fork_locked(
     if let Some(desc) = description {
         meta.jig.description = Some(desc.to_string());
     }
-    meta.jig.state = JigState::Active;
     meta.jig.last_active = Some(now);
     meta.jig.last_merged = None;
 
