@@ -1796,6 +1796,260 @@ fn test_jj_status_and_list_verbose_report_exact_progress() {
     assert_eq!(prog["deletions"], 0);
 }
 
+// ============================================================================
+// No-jj tests (Phase 7): jig works correctly on a host with no jj installed
+//
+// jj is optional. On a host without jj, plain-git repos must still create,
+// status, list --verbose, sync, fast-forward merge, and destroy correctly,
+// with no jj-related error; jj-derived features (colocation, --verbose
+// progress) degrade gracefully.
+//
+// Absence is simulated deterministically by setting `JIG_JJ_BIN` to a
+// nonexistent path. This is the single seam every jj invocation routes through
+// (see src/exec.rs `jj::jj_bin`), so the spawn fails with a real
+// `io::ErrorKind::NotFound` — exactly what a missing `jj` binary produces —
+// without relying on PATH filtering (jj and git share a profile bin dir in the
+// nix sandbox, so filtering PATH would also hide git).
+// ============================================================================
+
+/// Absolute path used as the simulated-missing jj binary. It must not exist.
+const NONEXISTENT_JJ: &str = "/nonexistent/jig-test-jj";
+
+/// A `jig` command with `JIG_JJ_BIN` pointed at a nonexistent binary, so every
+/// jj invocation it makes fails to spawn (NotFound) — the no-jj host case.
+fn jig_cmd_no_jj(root: &Path, mount_dir: &Path) -> Command {
+    let mut cmd = jig_cmd(root, mount_dir);
+    cmd.env("JIG_JJ_BIN", NONEXISTENT_JJ);
+    cmd
+}
+
+#[test]
+fn test_no_jj_create_leaves_usable_plain_git_repo() {
+    // create must succeed with jj absent and leave a usable plain-git repo:
+    // colocation is skipped (no `.jj/`), git history is intact, no jj error.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd_no_jj(root.path(), mount.path())
+        .args(["create", "nojj-create", "--repo", &repo_spec])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Created jig"));
+
+    let jig_repo = root
+        .path()
+        .join("data/nojj-create/repos/writable/fixture-repo");
+    assert!(jig_repo.exists(), "jig copy of the repo should exist");
+    // Colocation was skipped: no `.jj/` directory was created.
+    assert!(
+        !jig_repo.join(".jj").exists(),
+        "no .jj directory should be created when jj is absent"
+    );
+    // The repo is a usable git repo with the source's history.
+    assert!(jig_repo.join(".git").exists(), "jig copy should be a git repo");
+    assert!(
+        !branch_oid(&jig_repo, "main").is_empty(),
+        "jig copy should have a resolvable main branch"
+    );
+}
+
+#[test]
+fn test_no_jj_status_and_list_verbose_degrade() {
+    // status and list --verbose succeed with jj absent; the Phase 6 progress
+    // metrics degrade to null rather than erroring.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd_no_jj(root.path(), mount.path())
+        .args(["create", "nojj-status", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    // status --format json: succeeds, progress is null (degraded, not error).
+    let out = jig_cmd_no_jj(root.path(), mount.path())
+        .args(["--format", "json", "status", "nojj-status"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "status must succeed with jj absent: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let repos = v["repos"].as_array().expect("repos array");
+    assert_eq!(repos.len(), 1);
+    assert!(
+        repos[0]["progress"].is_null(),
+        "progress must be null with jj absent, got {}",
+        repos[0]["progress"]
+    );
+
+    // list --verbose --format json: succeeds, repo_progress present with null.
+    let out = jig_cmd_no_jj(root.path(), mount.path())
+        .args(["--format", "json", "list", "--verbose"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "list --verbose must succeed with jj absent: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let jigs = v["jigs"].as_array().expect("jigs array");
+    let entry = jigs
+        .iter()
+        .find(|j| j["name"] == "nojj-status")
+        .expect("jig present");
+    let rp = entry["repo_progress"].as_array().expect("repo_progress array");
+    assert_eq!(rp.len(), 1);
+    assert!(
+        rp[0]["progress"].is_null(),
+        "verbose progress must be null with jj absent"
+    );
+}
+
+#[test]
+fn test_no_jj_sync_advances_branch() {
+    // sync (upstream advance) succeeds with jj absent: the post-sync
+    // `jj git import` is skipped (NotFound) without erroring.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd_no_jj(root.path(), mount.path())
+        .args(["create", "nojj-sync", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/nojj-sync/repos/writable/fixture-repo");
+    let before_oid = branch_oid(&jig_repo, "main");
+
+    let new_oid = add_commit(&source, "upstream.txt", "upstream\n", "upstream advance");
+    assert_ne!(before_oid, new_oid);
+
+    jig_cmd_no_jj(root.path(), mount.path())
+        .args(["sync", "nojj-sync"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Synced"));
+
+    assert_eq!(
+        branch_oid(&jig_repo, "main"),
+        new_oid,
+        "jig main should match source after sync, jj absent"
+    );
+}
+
+#[test]
+fn test_no_jj_merge_fast_forwards_source() {
+    // fast-forward merge succeeds with jj absent and advances the source ref.
+    // The pre-merge `jj git export` is skipped (NotFound); git work in the jig
+    // copy reaches the source through git alone.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd_no_jj(root.path(), mount.path())
+        .args(["create", "nojj-merge", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/nojj-merge/repos/writable/fixture-repo");
+    let source_before = branch_oid(&source, "main");
+
+    // Agent authors work via plain git (no jj available).
+    let jig_head = add_commit(&jig_repo, "agent.txt", "agent output\n", "agent work");
+
+    jig_cmd_no_jj(root.path(), mount.path())
+        .args(["merge", "nojj-merge"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Fast-forwarded"));
+
+    let source_after = branch_oid(&source, "main");
+    assert_ne!(source_before, source_after, "source main should advance");
+    assert!(
+        commit_reachable(&source, &jig_head, "main"),
+        "jig commit must be reachable from source main after merge"
+    );
+}
+
+#[test]
+fn test_no_jj_destroy_succeeds() {
+    // destroy succeeds with jj absent. The unmerged-work check must NOT block
+    // merely because jj is unavailable: with no `.jj/` directory (colocation
+    // was skipped at create), git_export short-circuits to Ok(false) before any
+    // spawn, so `is_jj && !exported` is false and destroy is not wrongly
+    // blocked. We test both the no-unmerged-work case (no --force) and --force.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+
+    // Case 1: no unmerged work — destroy without --force succeeds.
+    jig_cmd_no_jj(root.path(), mount.path())
+        .args(["create", "nojj-destroy", "--repo", &repo_spec])
+        .assert()
+        .success();
+    let jig_repo = root
+        .path()
+        .join("data/nojj-destroy/repos/writable/fixture-repo");
+    assert!(
+        !jig_repo.join(".jj").exists(),
+        "no colocation expected with jj absent"
+    );
+
+    jig_cmd_no_jj(root.path(), mount.path())
+        .args(["destroy", "nojj-destroy"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Destroyed"));
+    assert!(!root.path().join("data/nojj-destroy").exists());
+    assert!(!root.path().join("meta/nojj-destroy.toml").exists());
+
+    // Case 2: with unmerged git work, destroy without --force is blocked by the
+    // ordinary git-based unmerged-work check (not a jj error), and --force
+    // overrides it — all with jj absent.
+    jig_cmd_no_jj(root.path(), mount.path())
+        .args(["create", "nojj-destroy2", "--repo", &repo_spec])
+        .assert()
+        .success();
+    let jig_repo2 = root
+        .path()
+        .join("data/nojj-destroy2/repos/writable/fixture-repo");
+    add_commit(&jig_repo2, "wip.txt", "unmerged\n", "unmerged work");
+
+    jig_cmd_no_jj(root.path(), mount.path())
+        .args(["destroy", "nojj-destroy2"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unmerged work"));
+    // The block is the git unmerged-work check, never a jj-export failure.
+    assert!(root.path().join("data/nojj-destroy2").exists());
+
+    jig_cmd_no_jj(root.path(), mount.path())
+        .args(["destroy", "nojj-destroy2", "--force"])
+        .assert()
+        .success();
+    assert!(!root.path().join("data/nojj-destroy2").exists());
+}
+
 #[test]
 fn test_status_list_progress_degrades_on_plain_git_repo() {
     // Covers Phase 6 graceful degradation: a writable repo that is plain git

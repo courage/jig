@@ -243,7 +243,12 @@ For per-user configuration and shell completions:
 
 - **Linux** (any distro — NixOS is not required, just convenient)
 - **btrfs** (strongly recommended — enables instant reflink copies for `create` and `fork`)
-- **git** and **jj** (Jujutsu) on the host
+- **git** on the host (required)
+- **jj** (Jujutsu) on the host (optional, recommended) — enables colocated jj
+  workspaces and the `--verbose` / `status` progress summaries. Without jj, jig
+  works fully on plain-git repos (create, sync, fast-forward merge, destroy,
+  status, list); the jj-derived features degrade gracefully and jj progress is
+  reported as unavailable.
 - **a VM manager** jig can drive via start/stop/status commands (systemd is
   the default; see [Configuration](#configuration))
 

@@ -306,7 +306,8 @@ Steps performed by `jig create`:
      into the cache. Then create a local clone from the cache into the
      appropriate `repos/writable/` or `repos/readonly/` subdirectory.
 3. For writable repos, initialize a jj repo (`jj git init --colocate`) if not
-   already present.
+   already present. jj is optional: if it is not installed the colocation step
+   is skipped (logged, not fatal) and a usable plain-git repo is left in place.
 4. Remove any git remotes from the jig copy. The jig copy must not contain
    references to host paths or upstream URLs — the source relationship is
    recorded only in jig metadata (`meta/<name>.toml`), never in the repo's
@@ -726,7 +727,16 @@ and composition with other tools from day one.
 - **Filesystem**: Jig root may be on btrfs. Use `cp --reflink=auto` for
   repo copies to exploit copy-on-write where available.
 - **jj interaction**: Shell out to `jj` CLI rather than using it as a library.
-  This keeps the tool simple and avoids version coupling.
+  This keeps the tool simple and avoids version coupling. jj is **optional**:
+  colocated jj is the normal, recommended setup (enabling jj workspaces and the
+  `--verbose`/`status` progress summaries), but git is the only hard
+  requirement. The `jj` program name is resolved through a single accessor
+  (`exec::jj::jj_bin`, overridable via the `JIG_JJ_BIN` environment variable —
+  an internal/testing seam, also usable to point at a specific jj build). When
+  the jj binary is absent the spawn fails with `NotFound`; every invocation
+  site treats this the same as "repo is not colocated" — the jj step is skipped
+  and the plain-git workflow proceeds. Create, sync, fast-forward merge,
+  destroy, status, and list all work without jj.
 - **VM management**: jig drives each VM through a configurable triple of
   *start*/*stop*/*status* commands with `{vm}` substitution (see "VMM command
   contract"). The default targets systemd units named

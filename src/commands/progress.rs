@@ -105,7 +105,7 @@ pub fn compute(repo: &Path) -> Option<RepoProgress> {
 /// (spawn error, non-zero exit, …). Mirrors the soft-result handling in
 /// `exec::jj::git_export`: a broken/absent jj is logged, not fatal.
 fn jj_query(repo: &Path, args: &[&str]) -> Option<String> {
-    match exec::run("jj", args, Some(repo)) {
+    match exec::run(&exec::jj::jj_bin(), args, Some(repo)) {
         Ok(output) => Some(String::from_utf8_lossy(&output.stdout).to_string()),
         Err(e) => {
             tracing::warn!(repo = %repo.display(), ?args, error = %e, "jj progress query failed; reporting progress as unavailable");

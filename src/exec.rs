@@ -167,19 +167,58 @@ pub mod git {
 pub mod jj {
     use super::*;
 
-    pub fn init_colocate(repo: &Path) -> Result<(), JigError> {
-        run("jj", &["git", "init", "--colocate"], Some(repo)).map(|_| ())
+    /// Name (or path) of the `jj` binary to invoke.
+    ///
+    /// Resolved once per call through the `JIG_JJ_BIN` environment variable,
+    /// defaulting to `"jj"` (found on `PATH`). This is the single seam through
+    /// which **every** jj invocation in the codebase passes — both the
+    /// commands here and the `--verbose` progress queries in
+    /// `commands::progress`. It exists so that:
+    ///
+    /// - jj's absence can be simulated deterministically in tests (point it at
+    ///   a nonexistent path, e.g. `JIG_JJ_BIN=/nonexistent/jj`, forcing a real
+    ///   spawn `NotFound`); PATH filtering is unreliable because jj and git
+    ///   often share a profile bin dir.
+    /// - operators can point jig at a specific jj build if `jj` is not on
+    ///   `PATH`.
+    ///
+    /// jj is optional: when the configured binary does not exist, every site
+    /// treats the spawn failure the same graceful way as "repo is not
+    /// colocated" — the jj step is skipped and a plain-git workflow proceeds.
+    /// This is an internal/testing override and is not part of the stable CLI.
+    pub fn jj_bin() -> String {
+        std::env::var("JIG_JJ_BIN").unwrap_or_else(|_| "jj".into())
     }
 
-    /// Import git refs into jj. Returns Ok(true) if import ran,
-    /// Ok(false) if the repo is not a jj repo, or Err on failure.
+    /// True if `err` is a spawn failure because the jj binary could not be
+    /// found (jj not installed / `JIG_JJ_BIN` points at a nonexistent path).
+    /// Such errors are degraded to "jj unavailable" rather than surfaced.
+    pub fn is_unavailable(err: &JigError) -> bool {
+        matches!(
+            err,
+            JigError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound
+        )
+    }
+
+    pub fn init_colocate(repo: &Path) -> Result<(), JigError> {
+        run(&jj_bin(), &["git", "init", "--colocate"], Some(repo)).map(|_| ())
+    }
+
+    /// Import git refs into jj. Returns Ok(true) if import ran, Ok(false) if
+    /// the repo is not a jj repo or jj is unavailable, or Err on failure.
     pub fn git_import(repo: &Path) -> Result<bool, JigError> {
         if !repo.join(".jj").exists() {
             return Ok(false);
         }
         tracing::debug!(repo = %repo.display(), "importing git refs into jj");
-        match run("jj", &["git", "import"], Some(repo)) {
+        match run(&jj_bin(), &["git", "import"], Some(repo)) {
             Ok(_) => Ok(true),
+            Err(e) if is_unavailable(&e) => {
+                // jj not installed: a colocated repo on a host without jj.
+                // Treat like "not colocated" — skip, don't fail.
+                tracing::info!(repo = %repo.display(), "jj not available; skipping git import");
+                Ok(false)
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "jj git import failed — jj bookmarks may be stale");
                 Ok(false)
@@ -188,14 +227,19 @@ pub mod jj {
     }
 
     /// Export jj bookmarks to git refs. Returns Ok(true) if export ran,
-    /// Ok(false) if the repo is not a jj repo, or Err on failure.
+    /// Ok(false) if the repo is not a jj repo or jj is unavailable, or Err on
+    /// failure.
     pub fn git_export(repo: &Path) -> Result<bool, JigError> {
         if !repo.join(".jj").exists() {
             return Ok(false);
         }
         tracing::debug!(repo = %repo.display(), "exporting jj bookmarks to git");
-        match run("jj", &["git", "export"], Some(repo)) {
+        match run(&jj_bin(), &["git", "export"], Some(repo)) {
             Ok(_) => Ok(true),
+            Err(e) if is_unavailable(&e) => {
+                tracing::info!(repo = %repo.display(), "jj not available; skipping git export");
+                Ok(false)
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "jj git export failed — git refs may be stale");
                 Ok(false)

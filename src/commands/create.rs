@@ -174,9 +174,17 @@ fn create_locked(
 
         // 7. Post-clone setup
         if repo.writable {
-            // Initialize jj colocated workspace (best-effort, jj may not be installed)
+            // Initialize jj colocated workspace. This is best-effort: jj is
+            // optional (see exec::jj::jj_bin). If jj is not installed the spawn
+            // fails with NotFound and we leave a usable plain-git repo, logging
+            // at info; any other jj failure is logged as a warning. Either way
+            // create succeeds.
             if let Err(e) = crate::exec::jj::init_colocate(&dest) {
-                tracing::warn!(repo = %repo.name, error = %e, "jj init failed (jj may not be installed)");
+                if crate::exec::jj::is_unavailable(&e) {
+                    tracing::info!(repo = %repo.name, "jj not available; creating plain-git repo without colocation");
+                } else {
+                    tracing::warn!(repo = %repo.name, error = %e, "jj init failed; leaving plain-git repo");
+                }
             }
         }
         // Strip remotes from all repo copies
