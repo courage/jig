@@ -58,8 +58,6 @@ pub struct RepoFlag {
 /// All resolved paths for a jig, computed from config.
 #[derive(Debug, Clone)]
 pub struct JigPaths {
-    #[allow(dead_code)]
-    pub root: PathBuf,
     pub meta_file: PathBuf,
     pub data_dir: PathBuf,
     pub repos_writable: PathBuf,
@@ -73,7 +71,6 @@ impl JigPaths {
     pub fn new(root: &Path, name: &str) -> Self {
         let data_dir = root.join("data").join(name);
         JigPaths {
-            root: root.to_owned(),
             meta_file: root.join("meta").join(format!("{name}.toml")),
             repos_writable: data_dir.join("repos").join("writable"),
             repos_readonly: data_dir.join("repos").join("readonly"),

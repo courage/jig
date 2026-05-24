@@ -5,8 +5,6 @@ use thiserror::Error;
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_ERROR: i32 = 1;
 pub const EXIT_LOCK: i32 = 2;
-#[allow(dead_code)]
-pub const EXIT_PARTIAL: i32 = 3;
 
 #[derive(Debug, Error)]
 pub enum JigError {

@@ -337,7 +337,7 @@ proptest! {
             vmm: Default::default(),
         };
 
-        let target = match &*target_kind {
+        let target = match target_kind {
             "valid" => {
                 let t = root.join("data").join(&jig_name);
                 std::fs::create_dir_all(&t).unwrap();
@@ -358,7 +358,7 @@ proptest! {
 
         if target_kind == "valid" {
             prop_assert!(
-                map.get(&jig_name).is_some(),
+                map.contains_key(&jig_name),
                 "valid target should be included"
             );
         } else {

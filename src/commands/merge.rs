@@ -151,11 +151,10 @@ fn do_merge(
             if is_bare {
                 return Err(JigError::Command {
                     context: "merge rebase".to_string(),
-                    detail: format!(
-                        "History has diverged (not a fast-forward) and source repo is bare.\n\
+                    detail: "History has diverged (not a fast-forward) and source repo is bare.\n\
                          To resolve: run `jig sync` to pull upstream changes into the jig, \
                          rebase inside the jig, then retry `jig merge`."
-                    ),
+                        .to_string(),
                 });
             }
 

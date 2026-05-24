@@ -171,23 +171,6 @@ pub mod jj {
         run("jj", &["git", "init", "--colocate"], Some(repo)).map(|_| ())
     }
 
-    #[allow(dead_code)]
-    pub fn workspace_list(repo: &Path) -> Result<Vec<String>, JigError> {
-        let output = run("jj", &["workspace", "list"], Some(repo))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout
-            .lines()
-            .filter_map(|line| {
-                let name = line.split_whitespace().next()?;
-                if name.is_empty() {
-                    None
-                } else {
-                    Some(name.to_string())
-                }
-            })
-            .collect())
-    }
-
     /// Import git refs into jj. Returns Ok(true) if import ran,
     /// Ok(false) if the repo is not a jj repo, or Err on failure.
     pub fn git_import(repo: &Path) -> Result<bool, JigError> {
@@ -218,14 +201,6 @@ pub mod jj {
                 Ok(false)
             }
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn log(repo: &Path, extra_args: &[&str]) -> Result<String, JigError> {
-        let mut args = vec!["log"];
-        args.extend_from_slice(extra_args);
-        let output = run("jj", &args, Some(repo))?;
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
     }
 }
 
@@ -318,10 +293,6 @@ pub trait VmManager {
     fn stop(&self, vm: &str) -> Result<(), JigError>;
     /// Tri-state run status of the VM.
     fn state(&self, vm: &str) -> Result<VmState, JigError>;
-    #[allow(dead_code)]
-    fn is_active(&self, vm: &str) -> Result<bool, JigError> {
-        Ok(self.state(vm)? == VmState::Active)
-    }
 }
 
 /// VM manager that drives a configurable triple of external commands.
@@ -402,7 +373,6 @@ pub mod test_support {
     use std::cell::RefCell;
 
     /// Test VM manager that records calls and returns configurable responses.
-    #[allow(dead_code)]
     pub struct TestVmManager {
         pub calls: RefCell<Vec<(String, String)>>,
         pub active_vms: RefCell<std::collections::HashSet<String>>,
@@ -411,8 +381,13 @@ pub mod test_support {
         pub fail_start: RefCell<Option<String>>,
     }
 
+    impl Default for TestVmManager {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
     impl TestVmManager {
-        #[allow(dead_code)]
         pub fn new() -> Self {
             TestVmManager {
                 calls: RefCell::new(Vec::new()),
