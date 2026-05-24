@@ -7,6 +7,7 @@ pub mod doctor;
 pub mod fork;
 pub mod list;
 pub mod merge;
+pub mod progress;
 pub mod status;
 pub mod sync;
 

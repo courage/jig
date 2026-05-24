@@ -1,9 +1,10 @@
 use crate::cli::OutputFormat;
 use crate::commands::helpers;
+use crate::commands::progress::{self, RepoProgress};
 use crate::commands::CommandOutput;
 use crate::config::Config;
 use crate::error::JigError;
-use crate::types::JigState;
+use crate::types::{JigPaths, JigState};
 
 struct ListOutput {
     jigs: Vec<JigEntry>,
@@ -17,6 +18,17 @@ struct JigEntry {
     vm: Option<String>,
     repos: Vec<String>,
     created: String,
+    /// Per-writable-repo jj progress, populated only with `--verbose` (computed
+    /// in parallel across jigs). Empty otherwise.
+    repo_progress: Vec<RepoProgressEntry>,
+}
+
+/// Progress for one writable repo within a jig, for `list --verbose`.
+struct RepoProgressEntry {
+    name: String,
+    /// `None` when unavailable (not colocated / jj failed); see
+    /// `commands::progress`.
+    progress: Option<RepoProgress>,
 }
 
 impl CommandOutput for ListOutput {
@@ -58,6 +70,16 @@ impl CommandOutput for ListOutput {
                     width_name = max_name,
                     width_state = max_state,
                 );
+                // Per-writable-repo jj progress, one indented line per repo.
+                for rp in &b.repo_progress {
+                    match rp.progress {
+                        Some(p) => println!(
+                            "    {}: {} workspace(s), {} revision(s) beyond trunk, {} changed file(s)",
+                            rp.name, p.workspaces, p.revisions, p.changed_files
+                        ),
+                        None => println!("    {}: progress unavailable (not jj-colocated)", rp.name),
+                    }
+                }
             }
         } else {
             println!(
@@ -91,6 +113,19 @@ impl CommandOutput for ListOutput {
                 "vm": b.vm,
                 "repos": b.repos,
                 "created": b.created,
+                // Per-writable-repo jj progress. Only populated with --verbose
+                // (an empty array for a plain `list`). Each entry's "progress"
+                // is `null` when unavailable (not colocated / jj failed).
+                "repo_progress": b.repo_progress.iter().map(|rp| serde_json::json!({
+                    "name": rp.name,
+                    "progress": rp.progress.map(|p| serde_json::json!({
+                        "workspaces": p.workspaces,
+                        "revisions": p.revisions,
+                        "changed_files": p.changed_files,
+                        "insertions": p.insertions,
+                        "deletions": p.deletions,
+                    })),
+                })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         })
     }
@@ -120,6 +155,9 @@ pub fn run(
     let vm_map = helpers::scan_vm_attachments(config)?;
 
     let mut jigs = Vec::new();
+    // Parallel to `jigs`: each element is the (repo-name, host-path) list of
+    // that jig's writable repos, used for the verbose progress pass below.
+    let mut writable_paths: Vec<Vec<(String, std::path::PathBuf)>> = Vec::new();
     for name in &names {
         let meta = match helpers::read_meta(&config.root, name) {
             Ok(m) => m,
@@ -151,6 +189,16 @@ pub fn run(
             }
         }
 
+        // Collect writable repos' host paths up front so `--verbose` progress
+        // can be computed (in parallel) without re-reading metadata.
+        let paths = JigPaths::new(&config.root, &meta.jig.name);
+        let writable_repos: Vec<(String, std::path::PathBuf)> = meta
+            .repos
+            .iter()
+            .filter(|r| r.writable)
+            .map(|r| (r.name.clone(), paths.repos_writable.join(&r.name)))
+            .collect();
+
         jigs.push(JigEntry {
             name: meta.jig.name.clone(),
             description: meta.jig.description.clone(),
@@ -158,6 +206,34 @@ pub fn run(
             vm: vm_map.get(&meta.jig.name).cloned(),
             repos: meta.repos.iter().map(|r| r.name.clone()).collect(),
             created: meta.jig.created.format("%Y-%m-%d %H:%M").to_string(),
+            repo_progress: Vec::new(),
+        });
+        // Stash the writable-repo paths parallel to `jigs` for the verbose pass.
+        writable_paths.push(writable_repos);
+    }
+
+    // `--verbose` runs a `jj` query per writable repo. DESIGN requires these to
+    // run in parallel across jigs to keep latency acceptable; one scoped thread
+    // per jig computes all of that jig's repos. Results are live (not cached).
+    if verbose {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = writable_paths
+                .iter()
+                .map(|repos| {
+                    scope.spawn(move || {
+                        repos
+                            .iter()
+                            .map(|(name, path)| RepoProgressEntry {
+                                name: name.clone(),
+                                progress: progress::compute(path),
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            for (entry, handle) in jigs.iter_mut().zip(handles) {
+                entry.repo_progress = handle.join().expect("progress thread panicked");
+            }
         });
     }
 

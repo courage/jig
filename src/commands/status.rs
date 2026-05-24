@@ -1,5 +1,6 @@
 use crate::cli::OutputFormat;
 use crate::commands::helpers;
+use crate::commands::progress::{self, RepoProgress};
 use crate::commands::CommandOutput;
 use crate::config::Config;
 use crate::error::JigError;
@@ -25,6 +26,10 @@ struct RepoStatus {
     source: String,
     writable: bool,
     host_path: String,
+    /// jj-derived progress for writable repos. `None` when not applicable
+    /// (read-only repo) or unavailable (not colocated / jj failed); see
+    /// `commands::progress`.
+    progress: Option<RepoProgress>,
 }
 
 impl CommandOutput for StatusOutput {
@@ -63,6 +68,20 @@ impl CommandOutput for StatusOutput {
             let mode = if repo.writable { "rw" } else { "ro" };
             println!("    {} ({}) — source: {}", repo.name, mode, repo.source);
             println!("      host path: {}", repo.host_path);
+            if repo.writable {
+                match repo.progress {
+                    Some(p) => {
+                        println!(
+                            "      progress: {} workspace(s), {} revision(s) beyond trunk, \
+                             {} changed file(s) (+{} -{})",
+                            p.workspaces, p.revisions, p.changed_files, p.insertions, p.deletions
+                        );
+                    }
+                    None => {
+                        println!("      progress: (unavailable — repo is not jj-colocated)");
+                    }
+                }
+            }
         }
 
         if let Some(ref du) = self.disk_usage {
@@ -86,6 +105,15 @@ impl CommandOutput for StatusOutput {
                 "source": r.source,
                 "writable": r.writable,
                 "host_path": r.host_path,
+                // jj-derived progress. `null` when unavailable (read-only repo,
+                // not colocated, or a jj query failed). Object otherwise.
+                "progress": r.progress.map(|p| serde_json::json!({
+                    "workspaces": p.workspaces,
+                    "revisions": p.revisions,
+                    "changed_files": p.changed_files,
+                    "insertions": p.insertions,
+                    "deletions": p.deletions,
+                })),
             })).collect::<Vec<_>>(),
             "disk_usage": self.disk_usage,
         })
@@ -119,11 +147,19 @@ pub fn run(config: &Config, name: &str, format: &OutputFormat) -> Result<(), Jig
             } else {
                 paths.repos_readonly.join(&r.name)
             };
+            // Only writable repos hold agent work; compute jj progress for them
+            // (best-effort — `None` if not colocated or jj is unavailable).
+            let progress = if r.writable {
+                progress::compute(&host_path)
+            } else {
+                None
+            };
             RepoStatus {
                 name: r.name.clone(),
                 source: r.source.clone(),
                 writable: r.writable,
                 host_path: host_path.to_string_lossy().to_string(),
+                progress,
             }
         })
         .collect();

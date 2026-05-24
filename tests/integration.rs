@@ -1422,6 +1422,15 @@ fn create_jj_fixture_repo(dir: &Path) -> std::path::PathBuf {
     git(&["config", "user.email", "test@test.com"]);
     git(&["config", "user.name", "Test"]);
     std::fs::write(repo.join("README.md"), "# jj fixture\n").unwrap();
+    // The hermetic `jj()` helper stores its isolated HOME and config *inside*
+    // the repo dir (`.jj-test-home/`, `.jj-test-config.toml`). Ignore them so
+    // jj never snapshots them into the working copy — otherwise diff/progress
+    // metrics would count the test harness's own files. jj honours .gitignore.
+    std::fs::write(
+        repo.join(".gitignore"),
+        ".jj-test-home/\n.jj-test-config.toml\n",
+    )
+    .unwrap();
     git(&["add", "."]);
     git(&["commit", "-m", "init"]);
 
@@ -1430,6 +1439,27 @@ fn create_jj_fixture_repo(dir: &Path) -> std::path::PathBuf {
     jj(&repo, &["git", "init", "--colocate"]);
 
     repo
+}
+
+/// A `jig` command whose jj subprocesses see ONLY a hermetic config — the same
+/// isolation `jj()` uses (empty `HOME`/`XDG_CONFIG_HOME`, identity via
+/// `JJ_CONFIG`). jig's progress queries (`status` / `list --verbose`) run
+/// revsets like `mutable()`/`::main` that depend on jj config (`trunk()`,
+/// `immutable_heads()`); a host user config referencing `main@origin` (with no
+/// `origin` remote) perturbs them. Under `nix build` `HOME` is empty so this is
+/// moot, but in the dev shell jig would inherit the host config. Isolating here
+/// makes the dev-shell run behave identically to `nix build`.
+fn jig_cmd_jj_isolated(root: &Path, mount_dir: &Path, iso_home: &Path) -> Command {
+    let cfg = iso_home.join("jj-config.toml");
+    if !cfg.exists() {
+        std::fs::create_dir_all(iso_home).unwrap();
+        std::fs::write(&cfg, "[user]\nname = \"Test\"\nemail = \"test@test.com\"\n").unwrap();
+    }
+    let mut cmd = jig_cmd(root, mount_dir);
+    cmd.env("HOME", iso_home)
+        .env("XDG_CONFIG_HOME", iso_home)
+        .env("JJ_CONFIG", &cfg);
+    cmd
 }
 
 /// Read the git OID a jj bookmark/branch resolves to inside a colocated repo.
@@ -1643,17 +1673,19 @@ fn test_jj_destroy_blocked_when_export_fails() {
 }
 
 #[test]
-fn test_jj_status_and_list_against_colocated_repo() {
-    // Covers: `jig status` / `jig list --verbose` against a real colocated
-    // repo that has a jj workspace and commits beyond the initial state.
+fn test_jj_status_and_list_verbose_report_exact_progress() {
+    // Covers Phase 6: `jig status` and `jig list --verbose` compute per-repo
+    // jj progress (workspaces, revisions beyond trunk, changed files +
+    // insertions/deletions) against a real colocated repo with a KNOWN amount
+    // of work. We build a deterministic state and assert exact counts on the
+    // JSON, structurally.
     //
-    // NOTE: the current status.rs / list.rs implementations report metadata
-    // only — they do NOT run `jj log` / `jj diff` to compute per-repo
-    // revision counts or changed-file summaries (DESIGN "jig status" /
-    // "jig list --verbose" describe those, but the code does not produce
-    // them). So we assert structurally on the JSON that the commands actually
-    // emit, against a repo whose jj state is non-trivial, confirming they run
-    // cleanly and report the repo sensibly. See the report for this gap.
+    // Metric definitions under test (see src/commands/progress.rs):
+    //  - workspaces:     `jj workspace list` line count.
+    //  - revisions:      `mutable() ~ ::main ~ empty()` change count
+    //                    (committed work beyond trunk, excluding empty `@`s).
+    //  - changed_files:  `jj diff --summary -r <revset>` line count.
+    //  - insertions/del: parsed from `jj diff --stat -r <revset>` summary line.
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
     let fixtures = TempDir::new().unwrap();
@@ -1669,13 +1701,24 @@ fn test_jj_status_and_list_against_colocated_repo() {
         .path()
         .join("data/jj-status/repos/writable/jj-fixture-repo");
 
-    // Build non-trivial jj state: a real workspace plus commits beyond initial.
-    let workspaces = root.path().join("data/jj-status/workspaces");
-    std::fs::create_dir_all(&workspaces).unwrap();
-    std::fs::write(jig_repo.join("feature.txt"), "feature work\n").unwrap();
+    // Build a known jj state on top of trunk (`main`):
+    //   commit 1: add feature.txt (2 lines)         → 1 file, +2
+    //   commit 2: add second.txt (1 line)            → 1 file, +1
+    // Two non-empty commits beyond `main`, neither folded into the `main`
+    // bookmark, so revisions = 2 and changed_files = 2 (+3, -0).
+    std::fs::write(jig_repo.join("feature.txt"), "line one\nline two\n").unwrap();
     jj(&jig_repo, &["describe", "-m", "feature commit"]);
     jj(&jig_repo, &["bookmark", "create", "feature", "-r", "@"]);
     jj(&jig_repo, &["new"]);
+    std::fs::write(jig_repo.join("second.txt"), "only line\n").unwrap();
+    jj(&jig_repo, &["describe", "-m", "second commit"]);
+    jj(&jig_repo, &["new"]);
+
+    // Add a second workspace (so workspaces = 2: default + agent1). Its empty
+    // working-copy commit must NOT inflate `revisions` (the revset excludes
+    // empty commits) — this is the >1 workspace AND >1 revision case.
+    let workspaces = root.path().join("data/jj-status/workspaces");
+    std::fs::create_dir_all(&workspaces).unwrap();
     jj(
         &jig_repo,
         &[
@@ -1687,31 +1730,47 @@ fn test_jj_status_and_list_against_colocated_repo() {
         ],
     );
 
-    // status --format json: structural assertions on the real output.
-    let out = jig_cmd(root.path(), mount.path())
+    // jj progress queries must see the same hermetic config the fixture used.
+    let iso_home = root.path().join(".jig-jj-home");
+
+    // --- status --format json: exact progress for the writable repo. ---
+    let out = jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
         .args(["--format", "json", "status", "jj-status"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "status failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "status failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["name"], "jj-status");
     let repos = v["repos"].as_array().expect("repos array");
     assert_eq!(repos.len(), 1, "exactly one repo expected");
     assert_eq!(repos[0]["name"], "jj-fixture-repo");
     assert_eq!(repos[0]["writable"], true);
-    assert_eq!(repos[0]["source"], source.display().to_string());
-    // The host path it points at is the real colocated jig copy.
     assert_eq!(
         repos[0]["host_path"].as_str().unwrap(),
         jig_repo.display().to_string()
     );
+    let prog = &repos[0]["progress"];
+    assert!(prog.is_object(), "progress should be present for colocated repo");
+    assert_eq!(prog["workspaces"], 2, "default + agent1");
+    assert_eq!(prog["revisions"], 2, "two non-empty commits beyond trunk");
+    assert_eq!(prog["changed_files"], 2, "feature.txt + second.txt");
+    assert_eq!(prog["insertions"], 3, "2 + 1 inserted lines");
+    assert_eq!(prog["deletions"], 0);
 
-    // list --verbose --format json: the jig appears with its repo listed.
-    let out = jig_cmd(root.path(), mount.path())
+    // --- list --verbose --format json: same progress per writable repo. ---
+    let out = jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
         .args(["--format", "json", "list", "--verbose"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "list failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "list failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let jigs = v["jigs"].as_array().expect("jigs array");
     let entry = jigs
@@ -1722,5 +1781,88 @@ fn test_jj_status_and_list_against_colocated_repo() {
     assert!(
         listed_repos.iter().any(|r| r == "jj-fixture-repo"),
         "repo should be listed for the jig"
+    );
+    let rp = entry["repo_progress"]
+        .as_array()
+        .expect("repo_progress array");
+    assert_eq!(rp.len(), 1, "one writable repo");
+    assert_eq!(rp[0]["name"], "jj-fixture-repo");
+    let prog = &rp[0]["progress"];
+    assert!(prog.is_object(), "progress present in verbose list");
+    assert_eq!(prog["workspaces"], 2);
+    assert_eq!(prog["revisions"], 2);
+    assert_eq!(prog["changed_files"], 2);
+    assert_eq!(prog["insertions"], 3);
+    assert_eq!(prog["deletions"], 0);
+}
+
+#[test]
+fn test_status_list_progress_degrades_on_plain_git_repo() {
+    // Covers Phase 6 graceful degradation: a writable repo that is plain git
+    // (no `.jj/` directory, i.e. not colocated) must report progress as
+    // unavailable (`null`) and BOTH commands must still exit success.
+    //
+    // `jig create` runs `jj git init --colocate`, so to get a non-colocated
+    // writable repo we create the jig, then remove the `.jj/` directory from
+    // the jig copy to simulate a host without jj / a plain-git repo.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    // A plain git fixture (no jj) keeps intent clear; the colocate still runs
+    // during create, so we strip `.jj/` afterwards regardless.
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "plain", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root.path().join("data/plain/repos/writable/fixture-repo");
+    // Make the repo non-colocated.
+    let jj_dir = jig_repo.join(".jj");
+    if jj_dir.exists() {
+        std::fs::remove_dir_all(&jj_dir).unwrap();
+    }
+    assert!(!jj_dir.exists(), "repo must not be colocated for this case");
+
+    // status: succeeds, progress is null.
+    let out = jig_cmd(root.path(), mount.path())
+        .args(["--format", "json", "status", "plain"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "status must succeed on plain-git repo: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let repos = v["repos"].as_array().expect("repos array");
+    assert_eq!(repos.len(), 1);
+    assert!(
+        repos[0]["progress"].is_null(),
+        "progress must be null for a non-colocated repo, got {}",
+        repos[0]["progress"]
+    );
+
+    // list --verbose: succeeds, repo_progress entry present with null progress.
+    let out = jig_cmd(root.path(), mount.path())
+        .args(["--format", "json", "list", "--verbose"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "list --verbose must succeed on plain-git repo: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let jigs = v["jigs"].as_array().expect("jigs array");
+    let entry = jigs.iter().find(|j| j["name"] == "plain").expect("jig present");
+    let rp = entry["repo_progress"].as_array().expect("repo_progress array");
+    assert_eq!(rp.len(), 1);
+    assert_eq!(rp[0]["name"], "fixture-repo");
+    assert!(
+        rp[0]["progress"].is_null(),
+        "verbose progress must be null for a non-colocated repo"
     );
 }

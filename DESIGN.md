@@ -643,10 +643,27 @@ Shows all jigs with their state, attached VM (if any), and description.
 VM attachment is determined by scanning symlinks in `/var/lib/jig-mounts/`
 and matching targets to jig data directories.
 An optional positional `<filter>` argument does substring matching across
-jig names and descriptions. With `--verbose`, includes per-repo summaries:
-number of workspaces, number of revisions beyond the initial state, and number
-of changed files. This is the primary way to scan across many jigs and
-identify which ones have meaningful progress.
+jig names and descriptions. With `--verbose`, includes per-writable-repo
+summaries: number of workspaces, number of revisions beyond the initial state,
+and number of changed files. This is the primary way to scan across many jigs
+and identify which ones have meaningful progress.
+
+These metrics are derived live by shelling out to `jj` against each writable
+repo's colocated copy on the host, relative to the trunk bookmark `main`:
+
+- **workspaces**: count of lines from `jj workspace list`.
+- **revisions beyond the initial state**: count of revisions in the revset
+  `mutable() ~ ::main ~ empty()` — mutable, non-empty commits that are not in
+  the ancestry of `main`. Excluding `::main` drops the trunk/initial state;
+  excluding `empty()` drops the per-workspace working-copy placeholder commits
+  so the count reflects committed agent work and does not grow with the number
+  of workspaces.
+- **changed files**: count of file lines from `jj diff --summary -r
+  'mutable() ~ ::main ~ empty()'` (the combined diff of that work).
+
+If a writable repo is not jj-colocated (no `.jj/` directory) or any `jj` query
+fails — including when `jj` is not installed — the metrics are reported as
+unavailable (JSON `null`) rather than erroring, and the command still succeeds.
 
 `--verbose` requires running `jj log` against each writable repo in each
 matching jig. These queries run in parallel to keep latency acceptable when
@@ -662,13 +679,22 @@ Shows detailed status for a single jig:
 - Lifecycle state
 - Attached VM (if any)
 - Paths to each writable repo on the host (so the user can run `jj` directly)
-- For each writable repo: list of workspaces with changes, revision count
-  beyond initial state, changed files with summary stats (insertions/deletions)
+- For each writable repo: number of workspaces, revision count beyond the
+  initial state, and changed files with summary stats (insertions/deletions)
 - Disk usage (repos, artifacts)
 
-All progress information is derived from running `jj log` and `jj diff`
-against the jig copy's repos on the host. No cooperation from the agent is
-required — progress is observable as long as the agent commits to the jj repo.
+The per-repo progress uses the same metric definitions as `jig list --verbose`
+(workspaces, revisions beyond trunk via the revset `mutable() ~ ::main ~
+empty()`, changed files) and additionally reports the insertions and deletions
+parsed from the summary line of `jj diff --stat -r 'mutable() ~ ::main ~
+empty()'`.
+
+All progress information is derived from running `jj` (`jj workspace list`,
+`jj log`, `jj diff`) against the jig copy's repos on the host. No cooperation
+from the agent is required — progress is observable as long as the agent commits
+to the jj repo. As with `list --verbose`, a non-colocated or unqueryable repo
+reports its progress as unavailable (JSON `null`) instead of failing the
+command.
 
 ## CLI command summary
 
