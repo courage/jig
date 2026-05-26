@@ -185,6 +185,30 @@ fn do_merge(
     // Resolve the tip of the requested branch as fetched from the jig copy.
     let fetch_head = resolve_fetched_branch(source_path, temp_remote, branch, jig_name)?;
 
+    // The source branch may not exist yet — e.g. an empty source repo where
+    // `main` is unborn, so `refs/heads/<branch>` resolves to nothing. The
+    // ancestry checks below compare against this ref, and a missing ref makes
+    // `git merge-base --is-ancestor` fail for *both* directions, which would
+    // otherwise be misread as divergence. An unborn branch is an ancestor of
+    // everything, so this is just a degenerate fast-forward: create the branch
+    // at the fetched head.
+    let source_branch_ref = format!("refs/heads/{branch}");
+    if crate::exec::git::rev_parse(source_path, &source_branch_ref).is_err() {
+        let commits = crate::exec::git::log_oneline(source_path, &fetch_head).unwrap_or_default();
+        if dry_run {
+            return Ok(format!(
+                "Would create {branch} at {} (source has no {branch} yet). \
+                 Commits to be merged:\n{commits}",
+                &fetch_head[..12.min(fetch_head.len())]
+            ));
+        }
+        crate::exec::git::update_ref(source_path, &source_branch_ref, &fetch_head)?;
+        return Ok(format!(
+            "Created {branch} at {} (source had no {branch} yet). Commits merged:\n{commits}",
+            &fetch_head[..12.min(fetch_head.len())]
+        ));
+    }
+
     // Classify the relationship between the source branch and the fetched head:
     //   - fetched head is an ancestor of (or equal to) the source branch
     //     => the source already contains the jig's work; nothing to merge.

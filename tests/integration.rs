@@ -45,6 +45,29 @@ fn create_fixture_repo(dir: &Path) -> std::path::PathBuf {
     repo
 }
 
+/// Helper: an initialized but commitless repo — `main` is unborn, so
+/// `refs/heads/main` does not resolve. Stands in for an empty source repo.
+fn create_empty_fixture_repo(dir: &Path) -> std::path::PathBuf {
+    let repo = dir.join("fixture-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::process::Command::new("git")
+        .args(["init", "--initial-branch=main"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args(["config", "user.email", "test@test.com"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args(["config", "user.name", "Test"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    repo
+}
+
 #[test]
 fn test_list_empty() {
     let root = TempDir::new().unwrap();
@@ -721,6 +744,85 @@ fn test_merge_exports_jig_work_to_source() {
         commit_reachable(&source, &jig_head, "main"),
         "jig commit should be reachable from source main after merge"
     );
+}
+
+#[test]
+fn test_merge_into_empty_source_creates_branch() {
+    // An empty source repo has an unborn `main` (no `refs/heads/main`). Merging
+    // must create that branch at the jig's work, not misreport divergence —
+    // both ancestry probes fail against a missing ref, which used to fall
+    // through to the "diverged" branch.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_empty_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "merge-empty", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/merge-empty/repos/writable/fixture-repo");
+
+    // First (and only) commit in the jig copy — this is the work to merge back.
+    add_commit(&jig_repo, "agent-work.txt", "agent output\n", "agent work");
+    let jig_head = head_oid(&jig_repo);
+
+    jig_cmd(root.path(), mount.path())
+        .args(["merge", "merge-empty"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Created main"))
+        .stdout(predicate::str::contains("agent work"));
+
+    // Source's main now exists and points at the jig's commit.
+    assert_eq!(
+        branch_oid(&source, "main"),
+        jig_head,
+        "source main should have been created at the jig's commit"
+    );
+}
+
+#[test]
+fn test_merge_dry_run_into_empty_source_does_not_create_branch() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_empty_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "merge-empty-dry", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root
+        .path()
+        .join("data/merge-empty-dry/repos/writable/fixture-repo");
+
+    add_commit(&jig_repo, "agent-work.txt", "agent output\n", "agent work");
+
+    jig_cmd(root.path(), mount.path())
+        .args(["merge", "merge-empty-dry", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Would create main"))
+        .stdout(predicate::str::contains("agent work"));
+
+    // Dry run must not create the branch.
+    let head_exists = std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "refs/heads/main"])
+        .current_dir(&source)
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(!head_exists, "dry-run must not create source main");
 }
 
 #[test]

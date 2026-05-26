@@ -582,8 +582,15 @@ omitted.
 
 Merge is **fast-forward-only**, and classifies the relationship between the
 source repo's `<target-branch>` (default: `main`) and the jig copy's fetched
-`<target-branch>` into three outcomes:
+`<target-branch>` into four outcomes:
 
+- **Unborn branch** — the source repo has no `<target-branch>` ref at all (an
+  empty source repo, where `main` is unborn). An unborn branch is an ancestor of
+  everything, so this is a degenerate fast-forward: a real merge creates the
+  branch at the fetched head; a dry run reports what *would* be created. This
+  case must be detected before the ancestry checks below, because
+  `git merge-base --is-ancestor` fails against a missing ref in *both*
+  directions and would otherwise be misread as divergence.
 - **Already up to date** — the fetched head is an ancestor of (or equal to) the
   source branch, so the source already contains the jig's work. Nothing is
   merged and no ref moves. This covers re-merging a jig and merging after the
@@ -642,19 +649,21 @@ Steps:
    `<jig-root>/data/<jig-name>/repos/writable/<repo-name>/`).
 4. Fetch the repo's branches from the jig copy into the source repo.
 5. Resolve the fetched head as `<remote>/<target-branch>` and classify (see the
-   three outcomes above): if the fetched head is an ancestor of the source
-   branch, report "already up to date" and move nothing; if the source branch is
-   a strict ancestor of the fetched head, fast-forward the source branch ref;
-   otherwise (genuine divergence) refuse, print the hint, and exit non-zero.
+   four outcomes above): if the source has no `<target-branch>` ref, create it at
+   the fetched head; if the fetched head is an ancestor of the source branch,
+   report "already up to date" and move nothing; if the source branch is a strict
+   ancestor of the fetched head, fast-forward the source branch ref; otherwise
+   (genuine divergence) refuse, print the hint, and exit non-zero.
 6. Remove the temporary remote from the source repo.
 
-Only the fast-forward outcome changes a ref; "already up to date" and the
-diverged case modify nothing.
+Only the create and fast-forward outcomes change a ref; "already up to date" and
+the diverged case modify nothing.
 
 **Dry run**: With `--dry-run`, the command performs steps 1-4 (fetch into the
 source repo) and then reports the same classified outcome without modifying any
-refs: "already up to date", "would fast-forward `<target-branch>`" with the list
-of commits, or "Diverged — would not merge". The temporary remote is removed.
+refs: "already up to date", "would create `<target-branch>`" or "would
+fast-forward `<target-branch>`" with the list of commits, or "Diverged — would
+not merge". The temporary remote is removed.
 Dry run always exits 0, since it is only a preview.
 
 **Freshness**: The command operates on whatever state `<target-branch>` is in
