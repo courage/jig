@@ -128,7 +128,15 @@ fn main() {
             name,
             repo,
             branch,
-        } => commands::sync::run(&config, &name, repo.as_deref(), &branch, &cli.format),
+            dry_run,
+        } => commands::sync::run(
+            &config,
+            &name,
+            repo.as_deref(),
+            &branch,
+            dry_run,
+            &cli.format,
+        ),
         Command::Doctor { fix } => commands::doctor::run(&config, fix, &cli.format),
         Command::Completions { shell } => commands::completions::run(shell),
     };

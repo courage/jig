@@ -102,6 +102,8 @@ pub enum Command {
         repo: Option<String>,
         #[arg(long, default_value = "main")]
         branch: String,
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Check for and report inconsistencies
     Doctor {

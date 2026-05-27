@@ -818,6 +818,55 @@ fn test_sync_unknown_repo_flag_errors() {
         .stderr(predicate::str::contains("Available repos"));
 }
 
+#[test]
+fn test_sync_dry_run_previews_without_mutating() {
+    // --dry-run reports the plan ("would update") but must not move the branch
+    // ref; a real sync afterward applies it.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "sync-dry", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    let jig_repo = root.path().join("data/sync-dry/repos/writable/fixture-repo");
+    let before_oid = branch_oid(&jig_repo, "main");
+
+    let new_oid = add_commit(&source, "dry.txt", "dry\n", "upstream advance");
+    assert_ne!(before_oid, new_oid);
+
+    // Dry run: reports the plan, touches nothing.
+    jig_cmd(root.path(), mount.path())
+        .args(["sync", "sync-dry", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Dry run"))
+        .stdout(predicate::str::contains("would update"));
+
+    assert_eq!(
+        branch_oid(&jig_repo, "main"),
+        before_oid,
+        "dry run must not move the branch ref"
+    );
+
+    // Real sync applies it.
+    jig_cmd(root.path(), mount.path())
+        .args(["sync", "sync-dry"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("updated"));
+
+    assert_eq!(
+        branch_oid(&jig_repo, "main"),
+        new_oid,
+        "real sync should advance the branch ref"
+    );
+}
+
 // ============================================================================
 // Merge tests
 // ============================================================================

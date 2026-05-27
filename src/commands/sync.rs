@@ -23,6 +23,7 @@ struct RepoResult {
 struct SyncOutput {
     jig: String,
     branch: String,
+    dry_run: bool,
     results: Vec<RepoResult>,
 }
 
@@ -32,7 +33,11 @@ fn short(oid: &str) -> &str {
 
 impl CommandOutput for SyncOutput {
     fn print_human(&self) {
-        println!("Synced jig \"{}\":", self.jig);
+        if self.dry_run {
+            println!("Dry run — sync jig \"{}\":", self.jig);
+        } else {
+            println!("Synced jig \"{}\":", self.jig);
+        }
         if self.results.is_empty() {
             println!("  (no repos to sync)");
             return;
@@ -43,15 +48,21 @@ impl CommandOutput for SyncOutput {
             .map(|r| r.name.len())
             .max()
             .unwrap_or(0);
+        // "updated" vs "would update" — keep the verb column aligned.
+        let verb = if self.dry_run { "would update" } else { "updated" };
+        let verb_width = "would update".len();
         for r in &self.results {
             let mode = if r.writable { "rw" } else { "ro" };
             let detail = match &r.outcome {
                 RepoOutcome::Updated { old, new } => {
                     let from = old.as_deref().map(short).unwrap_or("(new)");
-                    format!("updated   {from} → {}", short(new))
+                    format!("{verb:<verb_width$} {from} → {}", short(new))
                 }
                 RepoOutcome::NoOp => {
-                    format!("no-op     (source has no branch \"{}\")", self.branch)
+                    format!(
+                        "{:<verb_width$} (source has no branch \"{}\")",
+                        "no-op", self.branch
+                    )
                 }
             };
             println!("  {:<width$} ({mode}) {detail}", r.name, width = width);
@@ -62,9 +73,13 @@ impl CommandOutput for SyncOutput {
         serde_json::json!({
             "jig": self.jig,
             "branch": self.branch,
+            "dry_run": self.dry_run,
             "results": self.results.iter().map(|r| {
                 let (status, old, new) = match &r.outcome {
-                    RepoOutcome::Updated { old, new } => ("updated", old.clone(), Some(new.clone())),
+                    RepoOutcome::Updated { old, new } => {
+                        let status = if self.dry_run { "would-update" } else { "updated" };
+                        (status, old.clone(), Some(new.clone()))
+                    }
                     RepoOutcome::NoOp => ("no-op", None, None),
                 };
                 serde_json::json!({
@@ -84,11 +99,12 @@ pub fn run(
     name: &str,
     repo_flag: Option<&str>,
     branch: &str,
+    dry_run: bool,
     format: &OutputFormat,
 ) -> Result<(), JigError> {
     // Acquire the single global lock for the whole operation.
     helpers::with_global_lock(config, || {
-        sync_locked(config, name, repo_flag, branch, format)
+        sync_locked(config, name, repo_flag, branch, dry_run, format)
     })
 }
 
@@ -97,6 +113,7 @@ fn sync_locked(
     name: &str,
     repo_flag: Option<&str>,
     branch: &str,
+    dry_run: bool,
     format: &OutputFormat,
 ) -> Result<(), JigError> {
     let meta = helpers::read_meta(&config.root, name)?;
@@ -126,7 +143,7 @@ fn sync_locked(
 
     let mut results = Vec::with_capacity(targets.len());
     for repo in targets {
-        let outcome = sync_one_repo(&paths, repo, branch, name)?;
+        let outcome = sync_one_repo(&paths, repo, branch, dry_run, name)?;
         results.push(RepoResult {
             name: repo.name.clone(),
             writable: repo.writable,
@@ -134,11 +151,12 @@ fn sync_locked(
         });
     }
 
-    tracing::info!(jig = name, repos = results.len(), "sync completed");
+    tracing::info!(jig = name, repos = results.len(), dry_run, "sync completed");
 
     let output = SyncOutput {
         jig: name.to_string(),
         branch: branch.to_string(),
+        dry_run,
         results,
     };
     output.print(format);
@@ -148,10 +166,16 @@ fn sync_locked(
 /// Fetch `branch` from `repo`'s source into the jig copy and advance the local
 /// branch ref. For writable (jj-colocated) repos the working copy is left to jj
 /// (`jj git import`); for read-only repos the checkout is reset to match.
+///
+/// In `dry_run` mode the fetch still runs (it only populates the object store
+/// and a temporary remote-tracking ref — neither the local branch nor the
+/// working tree is touched), so the reported old → new is accurate, but the
+/// branch ref, jj import and checkout are all skipped.
 fn sync_one_repo(
     paths: &JigPaths,
     repo: &RepoSpec,
     branch: &str,
+    dry_run: bool,
     jig_name: &str,
 ) -> Result<RepoOutcome, JigError> {
     let source_path = PathBuf::from(&repo.source);
@@ -191,7 +215,9 @@ fn sync_one_repo(
             // Old tip (for reporting); absent if the branch did not exist yet.
             let old_oid = crate::exec::git::rev_parse(&repo_path, &local_ref).ok();
 
-            crate::exec::git::update_ref(&repo_path, &local_ref, &new_oid)?;
+            if !dry_run {
+                crate::exec::git::update_ref(&repo_path, &local_ref, &new_oid)?;
+            }
 
             Ok(Some((old_oid, new_oid)))
         },
@@ -207,15 +233,18 @@ fn sync_one_repo(
         return Ok(RepoOutcome::NoOp);
     };
 
-    if repo.writable {
-        // jj-colocated: import the updated git refs so jj sees the new commits
-        // immediately and reconciles its working copy on the next operation.
-        crate::exec::jj::git_import(&repo_path)?;
-    } else {
-        // Plain clone with no jj: the working tree would otherwise stay pinned
-        // to the old tip. Force it onto the advanced branch (no local edits to
-        // lose in a read-only repo).
-        crate::exec::git::checkout_force(&repo_path, branch)?;
+    if !dry_run {
+        if repo.writable {
+            // jj-colocated: import the updated git refs so jj sees the new
+            // commits immediately and reconciles its working copy on the next
+            // operation.
+            crate::exec::jj::git_import(&repo_path)?;
+        } else {
+            // Plain clone with no jj: the working tree would otherwise stay
+            // pinned to the old tip. Force it onto the advanced branch (no local
+            // edits to lose in a read-only repo).
+            crate::exec::git::checkout_force(&repo_path, branch)?;
+        }
     }
 
     Ok(RepoOutcome::Updated {

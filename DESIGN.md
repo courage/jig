@@ -687,7 +687,7 @@ first, verify it works in the source repo, then merge the consumer.
 ### Syncing upstream changes
 
 ```
-jig sync <jig-name> [--repo <repo-name>] [--branch <branch>]
+jig sync <jig-name> [--repo <repo-name>] [--branch <branch>] [--dry-run]
 ```
 
 This pulls recent changes from the source repo into the jig copy. It is the
@@ -695,28 +695,43 @@ inverse of merge: where merge exports jig work to the source, sync imports
 source updates into the jig. This keeps a long-running jig fresh when
 upstream advances.
 
-`--repo` is optional when the jig has exactly one writable repo. When
-multiple writable repos exist, the flag is required and the command errors
-with a list of available repos if omitted.
+Sync is a **converge-toward-source** operation over the whole jig. Unlike
+merge — which publishes local work upstream and must stay single-target — a
+pull is safe to fan out, so by default sync reconciles *every* repo in the
+jig, read-only repos included. Read-only copies carry no intended local
+edits, so refreshing them to the source is safe. `--repo` narrows the
+operation to a single repo of any mode; an unknown name errors with the list
+of available repos (`RepoNotFound`). There is therefore no writable-only
+ambiguity for sync to resolve (that is a merge concern).
 
-Steps:
-1. Read `meta/<jig-name>.toml` to find the source path for the specified
-   repo.
-2. Validate: the source repo exists at that path. The repo must be writable
-   in the jig (syncing a read-only repo is an error — recreate the jig
-   instead).
+Steps (performed for each target repo):
+1. Read `meta/<jig-name>.toml` to find the source path and mode for the repo.
+2. Validate: the source repo exists at that path.
 3. In the jig copy, add the source repo as a temporary git remote with a
    unique name (e.g., `jig-sync-<pid>`, pointing at the source path).
 4. Fetch from the source repo into the jig copy.
-5. Update the tracked branch bookmark in the jig copy to match the source's
-   `<branch>` (default: `main`), resolved as `<remote>/<branch>`. If the source
-   has no such branch — e.g. an empty source whose `<branch>` is still unborn —
-   there is nothing to pull: sync touches no refs and reports a successful no-op
-   ("Source repo has no branch \"<branch>\" yet"). It deliberately does **not**
-   fall back to `FETCH_HEAD`, which an empty fetch never writes (the prior cause
-   of a cryptic `ambiguous argument 'FETCH_HEAD'` crash) and which could
-   otherwise advance `<branch>` to an unrelated fetched ref.
-6. Remove the temporary remote from the jig copy.
+5. Advance the local `<branch>` (default: `main`) to match the source's
+   `<branch>`, resolved as `<remote>/<branch>`. If the source has no such
+   branch — e.g. an empty source whose `<branch>` is still unborn — there is
+   nothing to pull: that repo touches no refs and is reported as a no-op. Sync
+   deliberately does **not** fall back to `FETCH_HEAD`, which an empty fetch
+   never writes (the prior cause of a cryptic `ambiguous argument 'FETCH_HEAD'`
+   crash) and which could otherwise advance `<branch>` to an unrelated ref.
+6. Reconcile the working copy. A writable repo is jj-colocated, so `jj git
+   import` makes jj see the new commits and reconcile its working copy on the
+   next operation. A read-only repo has no jj, so its checkout is forced onto
+   the advanced branch (`git checkout --force`) — there are no local edits to
+   lose. Writable working copies are otherwise left to jj.
+7. Remove the temporary remote from the jig copy.
+
+The result is reported as a per-repo table (each repo `updated`/`no-op`, with
+its mode and old → new tips).
+
+With `--dry-run`, sync reports the same per-repo plan (`would update` /
+`no-op`) **without mutating anything**: it still fetches (which only populates
+the object store and a temporary remote-tracking ref), so the reported
+old → new is accurate, but skips the branch-ref update, `jj git import` and
+the read-only checkout. This mirrors merge's dry-run convention.
 
 Sync does **not** auto-rebase agent workspaces. It only makes upstream commits
 available in the jig copy's revision history. The agent (or user) can then
@@ -725,9 +740,6 @@ rebase workspace revisions onto the updated branch at their discretion.
 Safe to run while a VM is attached: the operation adds commits to the jig
 copy's backing repo. The agent sees the new commits on its next jj operation
 (e.g., `jj log`, `jj rebase`). No VM restart is needed.
-
-Like merge, sync is per-repo. A jig with multiple writable repos is synced
-one repo at a time.
 
 ### Interactive review inside the VM
 
