@@ -634,6 +634,54 @@ fn test_sync_no_writable_repos() {
 }
 
 #[test]
+fn test_sync_empty_source_is_noop() {
+    // An empty source repo has an unborn `main` (no `refs/heads/main`), so a
+    // fetch transfers nothing and `<remote>/main` does not resolve. Sync must
+    // report a clean no-op success rather than crashing on a missing
+    // `FETCH_HEAD` (the `ambiguous argument 'FETCH_HEAD'` regression).
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_empty_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "sync-empty", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    jig_cmd(root.path(), mount.path())
+        .args(["sync", "sync-empty"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Nothing to sync"))
+        .stdout(predicate::str::contains("has no branch \"main\""));
+}
+
+#[test]
+fn test_sync_missing_branch_is_noop() {
+    // Requesting a branch the (non-empty) source does not have is the same
+    // no-op: `<remote>/<branch>` does not resolve, so there is nothing to pull.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "sync-missing-branch", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    jig_cmd(root.path(), mount.path())
+        .args(["sync", "sync-missing-branch", "--branch", "no-such-branch"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Nothing to sync"))
+        .stdout(predicate::str::contains("no-such-branch"));
+}
+
+#[test]
 fn test_sync_idempotent_when_no_new_commits() {
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
@@ -2568,6 +2616,54 @@ fn test_jj_status_and_list_verbose_report_exact_progress() {
     assert_eq!(prog["changed_files"], 2);
     assert_eq!(prog["insertions"], 3);
     assert_eq!(prog["deletions"], 0);
+}
+
+#[test]
+fn test_jj_progress_on_empty_source_reports_zero_not_unavailable() {
+    // A jig created from an empty source is colocated but has an unborn `main`.
+    // The progress revset uses `::present(main)`, so the query must succeed and
+    // report 0 revisions — NOT degrade to `null` (which would mislabel a
+    // colocated repo as un-colocated and log a spurious "main doesn't exist").
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_empty_fixture_repo(fixtures.path());
+    let iso_home = root.path().join(".jig-jj-home");
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
+        .args(["create", "empty-prog", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    // The jig copy must actually be colocated for this to be a meaningful test
+    // (otherwise progress is null for the trivial "no .jj/" reason).
+    let jig_repo = root
+        .path()
+        .join("data/empty-prog/repos/writable/fixture-repo");
+    assert!(
+        jig_repo.join(".jj").exists(),
+        "jig copy of an empty source should still be jj-colocated"
+    );
+
+    let out = jig_cmd_jj_isolated(root.path(), mount.path(), &iso_home)
+        .args(["--format", "json", "status", "empty-prog"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "status failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let prog = &v["repos"][0]["progress"];
+    assert!(
+        prog.is_object(),
+        "progress must be reported (not null) for an empty colocated repo, got {prog}"
+    );
+    assert_eq!(prog["workspaces"], 1, "fresh colocated repo has one workspace");
+    assert_eq!(prog["revisions"], 0, "no work beyond an unborn trunk");
+    assert_eq!(prog["changed_files"], 0);
 }
 
 // ============================================================================

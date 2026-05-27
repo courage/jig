@@ -76,7 +76,9 @@ impl CommandOutput for StatusOutput {
                         );
                     }
                     None => {
-                        println!("      progress: (unavailable — repo is not jj-colocated)");
+                        println!(
+                            "      progress: (unavailable — repo is not jj-colocated, or jj is unavailable)"
+                        );
                     }
                 }
             }

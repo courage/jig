@@ -709,7 +709,13 @@ Steps:
    unique name (e.g., `jig-sync-<pid>`, pointing at the source path).
 4. Fetch from the source repo into the jig copy.
 5. Update the tracked branch bookmark in the jig copy to match the source's
-   `<branch>` (default: `main`).
+   `<branch>` (default: `main`), resolved as `<remote>/<branch>`. If the source
+   has no such branch — e.g. an empty source whose `<branch>` is still unborn —
+   there is nothing to pull: sync touches no refs and reports a successful no-op
+   ("Source repo has no branch \"<branch>\" yet"). It deliberately does **not**
+   fall back to `FETCH_HEAD`, which an empty fetch never writes (the prior cause
+   of a cryptic `ambiguous argument 'FETCH_HEAD'` crash) and which could
+   otherwise advance `<branch>` to an unrelated fetched ref.
 6. Remove the temporary remote from the jig copy.
 
 Sync does **not** auto-rebase agent workspaces. It only makes upstream commits
@@ -754,16 +760,20 @@ repo's colocated copy on the host, relative to the trunk bookmark `main`:
 
 - **workspaces**: count of lines from `jj workspace list`.
 - **revisions beyond the initial state**: count of revisions in the revset
-  `mutable() ~ ::main ~ (empty() & description(exact:""))` — mutable commits
-  that are not in the ancestry of `main` and are not *blank* (empty tree **and**
-  no description). Excluding `::main` drops the trunk/initial state; excluding
-  only blank commits drops the fresh, undescribed per-workspace working-copy
-  placeholders while still counting a described change as progress (matching the
-  destroy/merge gates' shared "blank" rule). A described-but-empty `@` therefore
-  counts, so the figure is not strictly independent of workspace count.
+  `mutable() ~ ::present(main) ~ (empty() & description(exact:""))` — mutable
+  commits that are not in the ancestry of `main` and are not *blank* (empty tree
+  **and** no description). Excluding `::present(main)` drops the trunk/initial
+  state; excluding only blank commits drops the fresh, undescribed per-workspace
+  working-copy placeholders while still counting a described change as progress
+  (matching the destroy/merge gates' shared "blank" rule). A described-but-empty
+  `@` therefore counts, so the figure is not strictly independent of workspace
+  count. `present(main)` makes an unborn `main` (a jig created from an empty
+  source) resolve to an empty trunk rather than erroring, so such a repo reports
+  0 revisions instead of degrading to "unavailable".
 - **changed files**: count of file lines from `jj diff --summary -r
-  'mutable() ~ ::main ~ (empty() & description(exact:""))'` (the combined diff
-  of that work; blank and empty commits contribute nothing regardless).
+  'mutable() ~ ::present(main) ~ (empty() & description(exact:""))'` (the
+  combined diff of that work; blank and empty commits contribute nothing
+  regardless).
 
 If a writable repo is not jj-colocated (no `.jj/` directory) or any `jj` query
 fails — including when `jj` is not installed — the metrics are reported as
@@ -787,10 +797,10 @@ Shows detailed status for a single jig:
 - Disk usage (repos, artifacts)
 
 The per-repo progress uses the same metric definitions as `jig list --verbose`
-(workspaces, revisions beyond trunk via the revset `mutable() ~ ::main ~
-empty()`, changed files) and additionally reports the insertions and deletions
-parsed from the summary line of `jj diff --stat -r 'mutable() ~ ::main ~
-empty()'`.
+(workspaces, revisions beyond trunk via the revset `mutable() ~ ::present(main)
+~ empty()`, changed files) and additionally reports the insertions and deletions
+parsed from the summary line of `jj diff --stat -r 'mutable() ~ ::present(main)
+~ empty()'`.
 
 All progress information is derived from running `jj` (`jj workspace list`,
 `jj log`, `jj diff`) against the jig copy's repos on the host. No cooperation

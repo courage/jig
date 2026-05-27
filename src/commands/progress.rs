@@ -18,10 +18,13 @@
 //!   exactly one (`default`); each `jj workspace add` adds one.
 //!
 //! - **revisions**: the number of revisions the jig has added beyond trunk,
-//!   defined by the revset `mutable() ~ ::main ~ (empty() & description(exact:""))`.
+//!   defined by the revset
+//!   `mutable() ~ ::present(main) ~ (empty() & description(exact:""))`.
 //!   The terms: `mutable()` selects commits jj considers mutable (excluding
-//!   immutable/trunk history); `~ ::main` excludes everything in the ancestry of
-//!   the `main` bookmark (the initial/trunk state); `~ (empty() &
+//!   immutable/trunk history); `~ ::present(main)` excludes everything in the
+//!   ancestry of the `main` bookmark (the initial/trunk state), and `present()`
+//!   makes an unborn `main` (empty-source jig) yield an empty trunk rather than
+//!   erroring; `~ (empty() &
 //!   description(exact:""))` excludes only *blank* commits — empty tree **and**
 //!   no description — which is the per-workspace working-copy (`@`) placeholder
 //!   jj keeps for a fresh, undescribed workspace. This counts work an agent has
@@ -57,7 +60,14 @@ use std::path::Path;
 /// commits not in the ancestry of the `main` bookmark (jig's default merge
 /// branch), excluding only *blank* commits — empty tree **and** no description.
 /// See the module docs for the rationale behind each term.
-const WORK_REVSET: &str = "mutable() ~ ::main ~ (empty() & description(exact:\"\"))";
+///
+/// `main` is wrapped in `present(...)` so a repo where the bookmark does not
+/// resolve yet — a freshly-created jig whose source was empty, with `main`
+/// unborn — yields an empty trunk (and thus 0 revisions) instead of erroring
+/// with "Revision `main` doesn't exist", which would degrade the whole query to
+/// "progress unavailable" and mislabel a colocated repo as un-colocated.
+const WORK_REVSET: &str =
+    "mutable() ~ ::present(main) ~ (empty() & description(exact:\"\"))";
 
 /// Per-repo progress metrics. `None` on any field-bearing query is surfaced by
 /// returning `None` from [`compute`]; the individual fields are always present

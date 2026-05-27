@@ -76,17 +76,44 @@ fn sync_locked(
         |remote| {
             crate::exec::git::fetch_remote(&jig_repo_path, remote)?;
 
+            // Resolve the source's <branch> exactly (`<remote>/<branch>`), not
+            // `FETCH_HEAD`. If it does not resolve, the source has no such
+            // branch — e.g. an empty source whose `<branch>` is still unborn,
+            // or a typo'd --branch — so there is nothing to pull. Returning
+            // `None` lets the caller report a clean no-op rather than crashing
+            // on a `FETCH_HEAD` that an empty fetch never wrote.
             let remote_ref = format!("{remote}/{branch}");
-            let fetched_oid = crate::exec::git::rev_parse(&jig_repo_path, &remote_ref)
-                .or_else(|_| crate::exec::git::rev_parse(&jig_repo_path, "FETCH_HEAD"))?;
+            let Ok(fetched_oid) = crate::exec::git::rev_parse(&jig_repo_path, &remote_ref) else {
+                return Ok(None);
+            };
 
             // Update local branch to match source
             let local_ref = format!("refs/heads/{branch}");
             crate::exec::git::update_ref(&jig_repo_path, &local_ref, &fetched_oid)?;
 
-            Ok(fetched_oid)
+            Ok(Some(fetched_oid))
         },
     )?;
+
+    // Source has no <branch> to sync: nothing was fetched, no ref was touched.
+    // Report it as a successful no-op (an empty upstream is not a failure).
+    let Some(fetched_oid) = fetched_oid else {
+        tracing::info!(
+            jig = name,
+            repo = %repo.name,
+            branch,
+            "sync no-op: source has no such branch"
+        );
+        let output = SyncOutput {
+            jig: name.to_string(),
+            repo: repo.name.clone(),
+            summary: format!(
+                "Source repo has no branch \"{branch}\" yet (it may be empty). Nothing to sync."
+            ),
+        };
+        output.print(format);
+        return Ok(());
+    };
 
     // If this is a jj-colocated repo, import the updated git refs so jj
     // sees the new commits immediately (without waiting for the next jj op).
