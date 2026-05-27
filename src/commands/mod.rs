@@ -551,7 +551,7 @@ pub mod helpers {
                 ],
             );
 
-            let repo = resolve_writable_repo(&meta, None, "sync").unwrap();
+            let repo = resolve_writable_repo(&meta, None, "merge").unwrap();
             assert_eq!(repo.name, "main");
         }
 
@@ -573,7 +573,7 @@ pub mod helpers {
                 ],
             );
 
-            match resolve_writable_repo(&meta, None, "sync") {
+            match resolve_writable_repo(&meta, None, "merge") {
                 Err(JigError::AmbiguousRepo { .. }) => {}
                 other => panic!("expected AmbiguousRepo, got {:?}", other),
             }
@@ -590,7 +590,7 @@ pub mod helpers {
                 }],
             );
 
-            match resolve_writable_repo(&meta, None, "sync") {
+            match resolve_writable_repo(&meta, None, "merge") {
                 Err(JigError::Command { detail, .. }) => {
                     assert!(detail.contains("No writable repos"));
                 }
@@ -616,7 +616,7 @@ pub mod helpers {
                 ],
             );
 
-            let repo = resolve_writable_repo(&meta, Some("b"), "sync").unwrap();
+            let repo = resolve_writable_repo(&meta, Some("b"), "merge").unwrap();
             assert_eq!(repo.name, "b");
         }
     }

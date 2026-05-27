@@ -151,6 +151,15 @@ pub mod git {
         run("git", &["update-ref", refname, new_oid], Some(repo)).map(|_| ())
     }
 
+    /// Force the working tree and HEAD onto `refname`, discarding any local
+    /// changes. Used to refresh a read-only repo's checkout after its branch
+    /// ref has been advanced to the source: read-only copies carry no intended
+    /// local edits, and (unlike writable repos) have no jj to reconcile the
+    /// working copy, so a plain `update-ref` would leave the checkout stale.
+    pub fn checkout_force(repo: &Path, refname: &str) -> Result<(), JigError> {
+        run("git", &["checkout", "--force", refname], Some(repo)).map(|_| ())
+    }
+
     /// List commits reachable from local branches but not from a specific remote's branches.
     /// Empty string means all local work is reachable from the remote (i.e., merged).
     pub fn log_local_only(repo: &Path, exclude_remote: &str) -> Result<String, JigError> {

@@ -3,29 +3,78 @@ use crate::commands::helpers;
 use crate::commands::CommandOutput;
 use crate::config::Config;
 use crate::error::JigError;
-use crate::types::JigPaths;
+use crate::types::{JigPaths, RepoSpec};
 use std::path::PathBuf;
+
+/// What happened to one repo during a sync.
+enum RepoOutcome {
+    /// Branch ref advanced from `old` (None if it did not exist before) to `new`.
+    Updated { old: Option<String>, new: String },
+    /// The source has no such branch (e.g. empty upstream): nothing to pull.
+    NoOp,
+}
+
+struct RepoResult {
+    name: String,
+    writable: bool,
+    outcome: RepoOutcome,
+}
 
 struct SyncOutput {
     jig: String,
-    repo: String,
-    summary: String,
+    branch: String,
+    results: Vec<RepoResult>,
+}
+
+fn short(oid: &str) -> &str {
+    &oid[..12.min(oid.len())]
 }
 
 impl CommandOutput for SyncOutput {
     fn print_human(&self) {
-        println!(
-            "Synced jig \"{}\" repo \"{}\":",
-            self.jig, self.repo
-        );
-        println!("{}", self.summary);
+        println!("Synced jig \"{}\":", self.jig);
+        if self.results.is_empty() {
+            println!("  (no repos to sync)");
+            return;
+        }
+        let width = self
+            .results
+            .iter()
+            .map(|r| r.name.len())
+            .max()
+            .unwrap_or(0);
+        for r in &self.results {
+            let mode = if r.writable { "rw" } else { "ro" };
+            let detail = match &r.outcome {
+                RepoOutcome::Updated { old, new } => {
+                    let from = old.as_deref().map(short).unwrap_or("(new)");
+                    format!("updated   {from} → {}", short(new))
+                }
+                RepoOutcome::NoOp => {
+                    format!("no-op     (source has no branch \"{}\")", self.branch)
+                }
+            };
+            println!("  {:<width$} ({mode}) {detail}", r.name, width = width);
+        }
     }
 
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "jig": self.jig,
-            "repo": self.repo,
-            "summary": self.summary,
+            "branch": self.branch,
+            "results": self.results.iter().map(|r| {
+                let (status, old, new) = match &r.outcome {
+                    RepoOutcome::Updated { old, new } => ("updated", old.clone(), Some(new.clone())),
+                    RepoOutcome::NoOp => ("no-op", None, None),
+                };
+                serde_json::json!({
+                    "repo": r.name,
+                    "mode": if r.writable { "rw" } else { "ro" },
+                    "status": status,
+                    "old": old,
+                    "new": new,
+                })
+            }).collect::<Vec<_>>(),
         })
     }
 }
@@ -50,31 +99,83 @@ fn sync_locked(
     branch: &str,
     format: &OutputFormat,
 ) -> Result<(), JigError> {
-    // 1. Read meta
     let meta = helpers::read_meta(&config.root, name)?;
+    let paths = JigPaths::new(&config.root, name);
 
-    // 2. Resolve repo (must be writable)
-    let repo = helpers::resolve_writable_repo(&meta, repo_flag, "sync")?;
+    // Resolve which repos to sync. Sync is a converge-toward-source operation:
+    // by default it reconciles *every* repo in the jig (read-only repos
+    // included — they carry no local edits, so refreshing them to the source
+    // is safe). `--repo` narrows to a single repo of any mode. There is no
+    // writable-only ambiguity to resolve here: that constraint belongs to
+    // `merge`, which publishes local work back upstream and must stay
+    // single-target.
+    let targets: Vec<&RepoSpec> = match repo_flag {
+        Some(repo_name) => match meta.repos.iter().find(|r| r.name == repo_name) {
+            Some(r) => vec![r],
+            None => {
+                let available: Vec<_> = meta.repos.iter().map(|r| r.name.as_str()).collect();
+                return Err(JigError::RepoNotFound {
+                    jig: name.to_string(),
+                    repo: repo_name.to_string(),
+                    available: available.join(", "),
+                });
+            }
+        },
+        None => meta.repos.iter().collect(),
+    };
 
-    // 3. Validate source path exists
+    let mut results = Vec::with_capacity(targets.len());
+    for repo in targets {
+        let outcome = sync_one_repo(&paths, repo, branch, name)?;
+        results.push(RepoResult {
+            name: repo.name.clone(),
+            writable: repo.writable,
+            outcome,
+        });
+    }
+
+    tracing::info!(jig = name, repos = results.len(), "sync completed");
+
+    let output = SyncOutput {
+        jig: name.to_string(),
+        branch: branch.to_string(),
+        results,
+    };
+    output.print(format);
+    Ok(())
+}
+
+/// Fetch `branch` from `repo`'s source into the jig copy and advance the local
+/// branch ref. For writable (jj-colocated) repos the working copy is left to jj
+/// (`jj git import`); for read-only repos the checkout is reset to match.
+fn sync_one_repo(
+    paths: &JigPaths,
+    repo: &RepoSpec,
+    branch: &str,
+    jig_name: &str,
+) -> Result<RepoOutcome, JigError> {
     let source_path = PathBuf::from(&repo.source);
     if !source_path.exists() {
         return Err(JigError::Command {
-            context: format!("sync jig \"{}\"", name),
+            context: format!("sync jig \"{jig_name}\" repo \"{}\"", repo.name),
             detail: format!("Source repo no longer exists at: {}", repo.source),
         });
     }
 
-    // 4. Add temp remote to jig copy, fetch, and update branch
-    let paths = JigPaths::new(&config.root, name);
-    let jig_repo_path = paths.repos_writable.join(&repo.name);
+    let repo_path = if repo.writable {
+        paths.repos_writable.join(&repo.name)
+    } else {
+        paths.repos_readonly.join(&repo.name)
+    };
 
-    let fetched_oid = helpers::with_temp_remote(
-        &jig_repo_path,
+    let local_ref = format!("refs/heads/{branch}");
+
+    let updated = helpers::with_temp_remote(
+        &repo_path,
         &source_path.to_string_lossy(),
         "jig-sync",
         |remote| {
-            crate::exec::git::fetch_remote(&jig_repo_path, remote)?;
+            crate::exec::git::fetch_remote(&repo_path, remote)?;
 
             // Resolve the source's <branch> exactly (`<remote>/<branch>`), not
             // `FETCH_HEAD`. If it does not resolve, the source has no such
@@ -83,56 +184,42 @@ fn sync_locked(
             // `None` lets the caller report a clean no-op rather than crashing
             // on a `FETCH_HEAD` that an empty fetch never wrote.
             let remote_ref = format!("{remote}/{branch}");
-            let Ok(fetched_oid) = crate::exec::git::rev_parse(&jig_repo_path, &remote_ref) else {
+            let Ok(new_oid) = crate::exec::git::rev_parse(&repo_path, &remote_ref) else {
                 return Ok(None);
             };
 
-            // Update local branch to match source
-            let local_ref = format!("refs/heads/{branch}");
-            crate::exec::git::update_ref(&jig_repo_path, &local_ref, &fetched_oid)?;
+            // Old tip (for reporting); absent if the branch did not exist yet.
+            let old_oid = crate::exec::git::rev_parse(&repo_path, &local_ref).ok();
 
-            Ok(Some(fetched_oid))
+            crate::exec::git::update_ref(&repo_path, &local_ref, &new_oid)?;
+
+            Ok(Some((old_oid, new_oid)))
         },
     )?;
 
-    // Source has no <branch> to sync: nothing was fetched, no ref was touched.
-    // Report it as a successful no-op (an empty upstream is not a failure).
-    let Some(fetched_oid) = fetched_oid else {
+    let Some((old_oid, new_oid)) = updated else {
         tracing::info!(
-            jig = name,
+            jig = jig_name,
             repo = %repo.name,
             branch,
             "sync no-op: source has no such branch"
         );
-        let output = SyncOutput {
-            jig: name.to_string(),
-            repo: repo.name.clone(),
-            summary: format!(
-                "Source repo has no branch \"{branch}\" yet (it may be empty). Nothing to sync."
-            ),
-        };
-        output.print(format);
-        return Ok(());
+        return Ok(RepoOutcome::NoOp);
     };
 
-    // If this is a jj-colocated repo, import the updated git refs so jj
-    // sees the new commits immediately (without waiting for the next jj op).
-    crate::exec::jj::git_import(&jig_repo_path)?;
+    if repo.writable {
+        // jj-colocated: import the updated git refs so jj sees the new commits
+        // immediately and reconciles its working copy on the next operation.
+        crate::exec::jj::git_import(&repo_path)?;
+    } else {
+        // Plain clone with no jj: the working tree would otherwise stay pinned
+        // to the old tip. Force it onto the advanced branch (no local edits to
+        // lose in a read-only repo).
+        crate::exec::git::checkout_force(&repo_path, branch)?;
+    }
 
-    // 6. Report what was fetched
-    let summary = format!(
-        "Fetched latest changes from source into jig copy.\n\
-         Branch \"{branch}\" updated to {}. Use jj or git to inspect new commits.",
-        &fetched_oid[..12.min(fetched_oid.len())]
-    );
-
-    tracing::info!(jig = name, repo = %repo.name, "sync completed");
-
-    let output = SyncOutput {
-        jig: name.to_string(),
-        repo: repo.name.clone(),
-        summary,
-    };
-    output.print(format);
-    Ok(())
+    Ok(RepoOutcome::Updated {
+        old: old_oid,
+        new: new_oid,
+    })
 }

@@ -51,6 +51,13 @@ pub enum JigError {
         command: String,
     },
 
+    #[error("Repo \"{repo}\" not found in jig \"{jig}\".\nAvailable repos: {available}")]
+    RepoNotFound {
+        jig: String,
+        repo: String,
+        available: String,
+    },
+
     // --- Schema errors ---
     #[error("Metadata for jig \"{name}\" uses schema version {found}, but this tool supports up to version {supported}.\nUpgrade the jig tool to read this metadata.")]
     UnsupportedSchema {
@@ -136,6 +143,7 @@ impl JigError {
             JigError::InvalidVmmConfig { .. } => "InvalidVmmConfig",
             JigError::RepoNameCollision { .. } => "RepoNameCollision",
             JigError::AmbiguousRepo { .. } => "AmbiguousRepo",
+            JigError::RepoNotFound { .. } => "RepoNotFound",
             JigError::UnsupportedSchema { .. } => "UnsupportedSchema",
             JigError::Io { .. } => "Io",
             JigError::TomlSerialize { .. } => "TomlSerialize",

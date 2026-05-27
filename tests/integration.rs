@@ -585,7 +585,7 @@ fn test_sync_pulls_new_commits_into_jig() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Synced"))
-        .stdout(predicate::str::contains("updated to"));
+        .stdout(predicate::str::contains("updated"));
 
     // The jig's main branch should now point to the same commit as source.
     // (Sync updates the branch ref but not the working tree — the agent
@@ -616,7 +616,9 @@ fn test_sync_nonexistent_jig() {
 }
 
 #[test]
-fn test_sync_no_writable_repos() {
+fn test_sync_jig_with_no_repos_is_noop() {
+    // Sync converges over the whole repo set; an empty set is a trivial,
+    // successful no-op rather than an error (there is nothing that could fail).
     let root = TempDir::new().unwrap();
     let mount = TempDir::new().unwrap();
 
@@ -629,8 +631,8 @@ fn test_sync_no_writable_repos() {
     jig_cmd(root.path(), mount.path())
         .args(["sync", "empty-sync"])
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("No writable repos"));
+        .success()
+        .stdout(predicate::str::contains("no repos to sync"));
 }
 
 #[test]
@@ -654,7 +656,7 @@ fn test_sync_empty_source_is_noop() {
         .args(["sync", "sync-empty"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Nothing to sync"))
+        .stdout(predicate::str::contains("no-op"))
         .stdout(predicate::str::contains("has no branch \"main\""));
 }
 
@@ -677,7 +679,7 @@ fn test_sync_missing_branch_is_noop() {
         .args(["sync", "sync-missing-branch", "--branch", "no-such-branch"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Nothing to sync"))
+        .stdout(predicate::str::contains("no-op"))
         .stdout(predicate::str::contains("no-such-branch"));
 }
 
@@ -747,6 +749,73 @@ fn test_sync_multiple_upstream_commits() {
     assert!(commit_reachable(&jig_repo, &oid_a, "main"));
     assert!(commit_reachable(&jig_repo, &oid_b, "main"));
     assert!(commit_reachable(&jig_repo, &final_oid, "main"));
+}
+
+#[test]
+fn test_sync_converges_all_repos_including_readonly() {
+    // No --repo: sync reconciles every repo in the jig toward its source,
+    // read-only repos included. A read-only repo has no jj to reconcile its
+    // working copy, so sync must advance both its branch ref AND its checkout.
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fix_rw = TempDir::new().unwrap();
+    let fix_ro = TempDir::new().unwrap();
+    let source_rw = create_fixture_repo(fix_rw.path());
+    let source_ro = create_fixture_repo(fix_ro.path());
+
+    let spec_rw = format!("{}:rw:app", source_rw.display());
+    let spec_ro = format!("{}:ro:lib", source_ro.display());
+
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "converge", "--repo", &spec_rw, "--repo", &spec_ro])
+        .assert()
+        .success();
+
+    // Advance both upstreams.
+    let new_rw = add_commit(&source_rw, "rw-new.txt", "rw\n", "advance rw");
+    let new_ro = add_commit(&source_ro, "ro-new.txt", "ro\n", "advance ro");
+
+    jig_cmd(root.path(), mount.path())
+        .args(["sync", "converge"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("app"))
+        .stdout(predicate::str::contains("lib"));
+
+    let rw_repo = root.path().join("data/converge/repos/writable/app");
+    let ro_repo = root.path().join("data/converge/repos/readonly/lib");
+
+    // Both branch refs advanced to their sources.
+    assert_eq!(branch_oid(&rw_repo, "main"), new_rw, "writable branch should advance");
+    assert_eq!(branch_oid(&ro_repo, "main"), new_ro, "read-only branch should advance");
+
+    // The read-only repo's WORKING TREE must reflect the new commit (proving
+    // the checkout was refreshed, not just the ref).
+    assert!(
+        ro_repo.join("ro-new.txt").exists(),
+        "read-only repo working tree should be refreshed to the new source state"
+    );
+}
+
+#[test]
+fn test_sync_unknown_repo_flag_errors() {
+    let root = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let fixtures = TempDir::new().unwrap();
+    let source = create_fixture_repo(fixtures.path());
+
+    let repo_spec = format!("{}:rw", source.display());
+    jig_cmd(root.path(), mount.path())
+        .args(["create", "filter-jig", "--repo", &repo_spec])
+        .assert()
+        .success();
+
+    jig_cmd(root.path(), mount.path())
+        .args(["sync", "filter-jig", "--repo", "no-such-repo"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not found in jig"))
+        .stderr(predicate::str::contains("Available repos"));
 }
 
 // ============================================================================
